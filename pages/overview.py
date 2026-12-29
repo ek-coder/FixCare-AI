@@ -1,4 +1,4 @@
-"""Page 1: Overview Dashboard."""
+"""Page 1: Operations Overview Dashboard."""
 
 from __future__ import annotations
 
@@ -6,33 +6,47 @@ import pandas as pd
 import streamlit as st
 
 from database import postgres
-from ui_styles import render_kpi_card, render_page_header
+from ui_styles import (
+    render_kpi_card,
+    render_page_header,
+    render_technician_calendar,
+    status_badge,
+)
+
+
+def _status_chip(status: str, count: int) -> str:
+    return (
+        '<span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">'
+        f'{status_badge(status)}<strong>{count}</strong>'
+        "</span>"
+    )
 
 
 def render() -> None:
+    tomorrow = postgres.get_tomorrow_date().strftime("%A, %d %b %Y")
     render_page_header(
-        "FixCare AI · Operations Overview",
-        "Real-time multi-agent appointment confirmation, safety triage, and technician dispatch status for tomorrow.",
+        "Operations Overview",
+        "Real-time multi-agent appointment confirmation, safety triage, and technician dispatch status.",
+        badge_text=f"Dispatch: {tomorrow}",
     )
 
     metrics = postgres.get_overview_metrics()
-    tomorrow = postgres.get_tomorrow_date().strftime("%A, %d %b %Y")
-    st.caption(f"Operational Dispatch Date: **{tomorrow}**")
 
-    # 8 Core KPIs across two clean rows
+    # Row 1 KPIs
     r1 = st.columns(4)
     with r1[0]:
-        render_kpi_card("Total Booked Visits", metrics["total_visits"], "Tomorrow's customer queue", "#1E40AF")
+        render_kpi_card("Total Booked Visits", metrics["total_visits"], "Tomorrow's dispatch queue", "#1D4ED8")
     with r1[1]:
-        render_kpi_card("Confirmed Visits", metrics["confirmed"], "Verified & ready for dispatch", "#16A34A")
+        render_kpi_card("Confirmed Visits", metrics["confirmed"], "Verified & dispatch-ready", "#16A34A")
     with r1[2]:
         render_kpi_card("Cancelled Visits", metrics["cancelled"], "Freed for waiting list", "#64748B")
     with r1[3]:
-        render_kpi_card("Rescheduled Visits", metrics["rescheduled"], "Moved to new slot", "#4F46E5")
+        render_kpi_card("Rescheduled Visits", metrics["rescheduled"], "Moved to updated slot", "#4F46E5")
 
+    # Row 2 KPIs
     r2 = st.columns(4)
     with r2[0]:
-        render_kpi_card("Unanswered Calls", metrics["unanswered"], "Pending follow-up", "#D97706")
+        render_kpi_card("Unanswered Calls", metrics["unanswered"], "Awaiting follow-up", "#D97706")
     with r2[1]:
         render_kpi_card("Human Review Cases", metrics["human_review"], "Urgent or unclear triage", "#DC2626")
     with r2[2]:
@@ -50,46 +64,51 @@ def render() -> None:
             "#2563EB",
         )
 
+    # Status breakdown strip with non-wrapping badge+count chips
+    chips = "".join(
+        [
+            _status_chip("confirmed", metrics["confirmed"]),
+            _status_chip("booked", metrics["booked_pending"]),
+            _status_chip("rescheduled", metrics["rescheduled"]),
+            _status_chip("unanswered", metrics["unanswered"]),
+            _status_chip("human_handoff", metrics["human_review"]),
+            _status_chip("cancelled", metrics["cancelled"]),
+        ]
+    )
+    st.markdown(
+        f"""
+        <div class="ops-panel" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+            <div style="font-weight:700;color:#0F172A;">Appointment Status Mix</div>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                {chips}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Full-width visual calendar avoids column clipping at 1280px viewports
+    st.markdown('<div class="ops-panel-title">Tomorrow\'s Technician Calendar</div>', unsafe_allow_html=True)
+    schedule = postgres.get_final_schedule()
+    techs = postgres.get_technicians()
+    render_technician_calendar(schedule, techs, postgres.STANDARD_SLOTS)
+
     st.markdown("---")
-    left, right = st.columns([1.35, 1.0])
-
-    with left:
-        st.subheader("Tomorrow's Technician Schedule Snapshot")
-        schedule = postgres.get_final_schedule()
-        techs = postgres.get_technicians()
-        slots = postgres.STANDARD_SLOTS
-
-        grid = {t["name"]: {slot: "— Open —" for slot in slots} for t in techs}
-        for row in schedule:
-            tname = row["technician_name"]
-            slot = row["time_slot"]
-            if row.get("customer_id"):
-                label = f"{row['customer_id']} · {row['appliance']} ({row['booking_status']})"
-            elif row.get("wait_id"):
-                label = f"{row['wait_id']} · {row['appliance']} (waitlist)"
-            else:
-                label = row["appliance"]
-            if tname in grid and slot in grid[tname]:
-                grid[tname][slot] = label
-
-        matrix_df = pd.DataFrame.from_dict(grid, orient="index")[slots]
-        matrix_df.index.name = "Technician"
-        st.dataframe(matrix_df, use_container_width=True)
-
-    with right:
-        st.subheader("Customer Visit Roster")
-        visits = postgres.get_all_customers_with_visits()
-        roster_df = pd.DataFrame(
-            [
-                {
-                    "ID": v["customer_id"],
-                    "Customer": v["name"],
-                    "Appliance": v["appliance"],
-                    "Slot": v["time_slot"],
-                    "Status": v["status"].replace("_", " ").title(),
-                    "DNC": "Yes" if v["do_not_call"] else "No",
-                }
-                for v in visits
-            ]
-        )
-        st.dataframe(roster_df, use_container_width=True, hide_index=True, height=340)
+    st.markdown('<div class="ops-panel-title">Customer Visit Roster</div>', unsafe_allow_html=True)
+    visits = postgres.get_all_customers_with_visits()
+    roster_df = pd.DataFrame(
+        [
+            {
+                "ID": v["customer_id"],
+                "Customer": v["name"],
+                "Appliance": v["appliance"],
+                "Reported Issue": v["reported_issue"],
+                "Landmark": v["landmark"],
+                "Slot": v["time_slot"],
+                "Status": v["status"].replace("_", " ").title(),
+                "DNC": "Yes" if v["do_not_call"] else "No",
+            }
+            for v in visits
+        ]
+    )
+    st.dataframe(roster_df, use_container_width=True, hide_index=True)

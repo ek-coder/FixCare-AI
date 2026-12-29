@@ -12,12 +12,13 @@ from ui_styles import render_page_header
 def render() -> None:
     render_page_header(
         "Agent Logs & Observability Traces",
-        "Inspect MongoDB interaction documents, extracted JSON payloads, execution status, and LangSmith trace references.",
+        "Inspect MongoDB transcripts, structured JSON extractions, NLU engines, and LangSmith traces.",
+        badge_text="LangSmith + MongoDB",
     )
 
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
-        if st.button("Generate Successful Trace Sample (C001)", use_container_width=True):
+        if st.button("Generate Successful Trace Sample (C001)", use_container_width=True, type="primary"):
             run_customer_interaction(
                 customer_id="C001",
                 call_response="1",
@@ -51,7 +52,8 @@ def render() -> None:
                 s = success_logs[0]
                 st.success(
                     f"**Customer:** {s.get('customer_id')} · **Decision:** `{s.get('decision')}`  \n"
-                    f"**Run ID:** `{s.get('langsmith_run_id')}`"
+                    f"**NLU Engine:** `{s.get('nlu_engine', 'local-nlu-fallback')}`  \n"
+                    f"**Trace ID:** `{s.get('langsmith_run_id')}`"
                 )
             else:
                 st.caption("No successful trace recorded yet.")
@@ -62,7 +64,7 @@ def render() -> None:
                 st.error(
                     f"**Customer:** {f.get('customer_id')} · **Status:** `{f.get('execution_status')}`  \n"
                     f"**Error:** {f.get('error_message')}  \n"
-                    f"**Run ID:** `{f.get('langsmith_run_id')}`"
+                    f"**Trace ID:** `{f.get('langsmith_run_id')}`"
                 )
             else:
                 st.caption("Click 'Generate Controlled Failure Trace Sample' above to inspect error recovery.")
@@ -70,13 +72,17 @@ def render() -> None:
         st.markdown("### MongoDB Interaction Documents")
         for idx, doc in enumerate(logs):
             status_tag = doc.get("execution_status", "success")
+            engine_tag = doc.get("nlu_engine", "local-nlu-fallback")
             title = (
                 f"[{doc.get('created_at', '')[:19]}] {doc.get('customer_id')} · "
-                f"Decision: {doc.get('decision')} · Status: {status_tag}"
+                f"Decision: {doc.get('decision')} · Engine: {engine_tag} · Status: {status_tag}"
             )
             with st.expander(title, expanded=(idx == 0)):
                 st.markdown(f"**Reason:** {doc.get('reason')}")
-                st.markdown(f"**LangSmith Run ID:** `{doc.get('langsmith_run_id')}` · [Trace Link]({doc.get('langsmith_url')})")
+                st.markdown(
+                    f"**LangSmith Run ID:** `{doc.get('langsmith_run_id')}` · "
+                    f"[Open Trace]({doc.get('langsmith_url')})"
+                )
                 if doc.get("error_message"):
                     st.error(f"Captured Error: {doc.get('error_message')}")
                 c_left, c_right = st.columns(2)

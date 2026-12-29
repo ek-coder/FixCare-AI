@@ -8,7 +8,7 @@ import streamlit as st
 from database import postgres
 from database.seed_data import reset_and_seed
 from graph.workflow import run_customer_interaction
-from ui_styles import render_page_header
+from ui_styles import render_kpi_card, render_page_header
 
 
 def run_all_eight_scenarios() -> list[dict]:
@@ -23,6 +23,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Presses 7 (Invalid DTMF)",
         "Expected": "Invalid input detected, retry requested",
         "Actual Decision": r1.get("decision"),
+        "NLU Engine": r1.get("nlu_engine", "calling-agent"),
         "Reason": r1.get("reason"),
         "Pass": r1.get("decision") == "retry_requested" and r1.get("retry_count", 0) >= 1,
     })
@@ -34,6 +35,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "No answer",
         "Expected": "Save unanswered status in DB",
         "Actual Decision": r2.get("decision"),
+        "NLU Engine": r2.get("nlu_engine", "calling-agent"),
         "Reason": r2.get("reason"),
         "Pass": r2.get("appointment_status") == "unanswered",
     })
@@ -50,6 +52,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Confirms, then unavailable",
         "Expected": "Update confirmation & reschedule to 03:00 PM",
         "Actual Decision": r3.get("decision"),
+        "NLU Engine": r3.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r3.get("reason"),
         "Pass": r3.get("appointment_status") == "rescheduled" and r3.get("assigned_slot") == "03:00 PM",
     })
@@ -61,6 +64,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "After lunch, maybe",
         "Expected": "Request clarification (no guessing 2 PM)",
         "Actual Decision": r4.get("decision"),
+        "NLU Engine": r4.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r4.get("reason"),
         "Pass": r4.get("needs_clarification") is True and r4.get("extracted_details", {}).get("preferred_time") == "Unclear",
     })
@@ -72,6 +76,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Requested slot full (12:00 PM)",
         "Expected": "Prevent double booking & offer available alternatives",
         "Actual Decision": r5.get("decision"),
+        "NLU Engine": r5.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r5.get("reason"),
         "Pass": r5.get("decision") == "slot_full_alternatives_offered" and len(r5.get("available_alternatives", [])) > 0,
     })
@@ -83,6 +88,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Burning smell reported",
         "Expected": "High-priority urgent human handoff",
         "Actual Decision": r6.get("decision"),
+        "NLU Engine": r6.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r6.get("reason"),
         "Pass": r6.get("human_handoff") is True and r6.get("handoff_priority") == "high",
     })
@@ -100,6 +106,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Unknown repair cost",
         "Expected": "No invented price; escalate to human handoff",
         "Actual Decision": r7.get("decision"),
+        "NLU Engine": r7.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r7.get("reason"),
         "Pass": r7.get("human_handoff") is True and "don't have that information" in ans.lower(),
     })
@@ -113,6 +120,7 @@ def run_all_eight_scenarios() -> list[dict]:
         "Scenario": "Do not call again",
         "Expected": "Persist DNC flag and suppress future calls",
         "Actual Decision": r8_followup.get("decision"),
+        "NLU Engine": r8_followup.get("nlu_engine", "calling-agent"),
         "Reason": r8_followup.get("reason"),
         "Pass": bool(visit_c008 and visit_c008["do_not_call"]) and r8_followup.get("decision") == "do_not_call_blocked",
     })
@@ -124,6 +132,7 @@ def render() -> None:
     render_page_header(
         "Automated Scenario Verification",
         "One-click live execution of all eight core edge-case scenarios across LangGraph, RAG, PostgreSQL, and MongoDB.",
+        badge_text="E2E Verification Suite",
     )
 
     st.info(
@@ -131,13 +140,19 @@ def render() -> None:
     )
 
     if st.button("Run All 8 Verification Scenarios", type="primary"):
-        with st.spinner("Running end-to-end scenarios..."):
+        with st.spinner("Executing all 8 end-to-end multi-agent scenarios..."):
             st.session_state["scenario_results"] = run_all_eight_scenarios()
 
     results = st.session_state.get("scenario_results")
     if results:
         passed = sum(1 for r in results if r["Pass"])
-        st.metric("Verification Score", f"{passed} / {len(results)} Passed")
+        c1, c2 = st.columns(2)
+        with c1:
+            render_kpi_card("Verification Score", f"{passed} / {len(results)} Passed", "All core edge cases checked", "#16A34A" if passed == len(results) else "#DC2626")
+        with c2:
+            engines = sorted({r.get("NLU Engine", "local") for r in results})
+            render_kpi_card("Active Engines", ", ".join(engines), "NLU & routing backends verified", "#2563EB")
+
         df = pd.DataFrame(
             [
                 {
@@ -145,6 +160,7 @@ def render() -> None:
                     "Scenario": r["Scenario"],
                     "Expected Behaviour": r["Expected"],
                     "Actual Decision": r["Actual Decision"],
+                    "Engine": r.get("NLU Engine", "—"),
                     "Decision Reason": r["Reason"],
                     "Status": "PASS" if r["Pass"] else "FAIL",
                 }

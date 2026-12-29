@@ -32,6 +32,7 @@ class AgentState(TypedDict, total=False):
     needs_clarification: bool
     needs_detail_input: bool
     simulate_failure: bool
+    nlu_engine: str
     execution_status: str
     error_message: Optional[str]
     langsmith_run_id: Optional[str]

@@ -2,7 +2,7 @@
 
 ## 1. Automated Pytest Summary
 Command: `pytest -v`
-Result: **11 passed in 6.06s**
+Result: **11 passed** (executed with live PostgreSQL, MongoDB, FAISS RAG, Google Gemini `gemini-3.1-flash-lite`, and LangSmith tracing)
 
 ## 2. Eight Core Operational Scenarios
 
@@ -17,20 +17,22 @@ Result: **11 passed in 6.06s**
 | 7 | Unknown repair cost | `C006` | `human_handoff` | Grounded RAG refused to invent price (`"I don't have that information in my knowledge base..."`) and escalated | PASS |
 | 8 | `"Do not call again"` | `C008` | `do_not_call_blocked` | Persisted `do_not_call = TRUE` in PostgreSQL; blocked subsequent outbound calls | PASS |
 
-## 3. Observability Traces (LangSmith & MongoDB)
+## 3. Live LangSmith Cloud Traces
 
-### Trace 1 — Successful Execution
-- **Run ID**: `ls-run-ea71fc8f1028`
-- **Customer**: `C009` (`Karan Malhotra`, Air Conditioner)
-- **Input**: `call_response="1"`, `detail_input="AC cooling kam hai near Fire Station, 12 PM"`
-- **Execution Path**: `calling_agent` → `detail_agent` → `decision_agent` → `record_outcome`
+### Trace 1 — Successful Execution (`gemini-3.1-flash-lite` + FAISS RAG)
+- **LangSmith Run ID**: `01a2c1e6-2582-7136-b4da-929b4bbe607e`
+- **LangSmith Trace URL**: https://smith.langchain.com/o/d95bffea-a67a-455f-b724-9dd54c8c65c9/projects/p/f4c45ca6-3679-45f1-8a97-0cd66e342751/trace/01a2c1e6-2582-7136-b4da-929b4bbe607e
+- **Customer**: `C001` (`Rahul Sharma`, Refrigerator)
+- **Input**: `call_response="1"`, `detail_input="Mera fridge thanda nahi kar raha hai. Ghar ke paas City Mall hai. Kal 10 baje aa jana."`, `question_input="What is the Refrigerator inspection charge?"`
+- **Execution Path**: `calling_agent` → `detail_agent` (`gemini_structured_extraction` + FAISS RAG `₹299`) → `decision_agent` → `record_outcome`
 - **Status**: `success`
-- **Decision**: `confirmed` — `Customer available; confirmed 12:00 PM with Arjun Mehta (T001)`
+- **Decision**: `confirmed` — `Customer available; confirmed 10:00 AM with Arjun Mehta (T001)`
 
-### Trace 2 — Controlled Failure & Safe Recovery
-- **Run ID**: `ls-run-78556b4a56c0`
+### Trace 2 — Controlled Failure & Safe Recovery (`ValidationError` Span)
+- **LangSmith Run ID**: `01a2c1e6-3545-734c-be0d-4f2cbb6e9c81`
+- **LangSmith Trace URL**: https://smith.langchain.com/o/d95bffea-a67a-455f-b724-9dd54c8c65c9/projects/p/f4c45ca6-3679-45f1-8a97-0cd66e342751/trace/01a2c1e6-3545-734c-be0d-4f2cbb6e9c81
 - **Customer**: `C005` (`Vikram Singh`, Washing Machine)
-- **Execution Path**: `calling_agent` → `detail_agent` (Pydantic `ValidationError`) → `record_outcome`
+- **Execution Path**: `calling_agent` → `detail_agent` → `structured_output_validation_check` (failed Pydantic span) → `record_outcome`
 - **Status**: `failed_recovered`
 - **Error Captured**: `Controlled StructuredOutputValidationError: Input should be 'Hindi', 'English' or 'Hinglish'`
 - **Recovery Action**: `human_handoff = True` (`Structured output validation error; safely escalated to human review`)
@@ -42,7 +44,7 @@ Result: **11 passed in 6.06s**
 - Verified cancellation/rescheduling automatically promotes eligible waiting-list customers (`W001`, `W002`).
 
 ### MongoDB Human Handoff Query (`db.human_handoffs`)
-Returned 4 active handoff documents ordered by priority (`high` first):
+Returned active handoff documents ordered by priority (`high` first):
 1. `C003` (`high`) — `Burning smell or electrical hazard reported; immediate human safety review required`
 2. `C005` (`normal`) — `Structured output validation error; safely escalated to human review`
 3. `C006` (`normal`) — `Unknown repair cost requested; escalation required to avoid ungrounded pricing`

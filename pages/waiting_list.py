@@ -6,27 +6,34 @@ import pandas as pd
 import streamlit as st
 
 from database import postgres
-from ui_styles import render_page_header
+from ui_styles import render_kpi_card, render_page_header
 
 
 def render() -> None:
     render_page_header(
         "Waiting List Management",
         "Automatic promotion of waiting customers whenever a booked appointment is cancelled or vacated.",
+        badge_text="Auto-Allocation Queue",
     )
 
     waiting = postgres.get_waiting_list()
     available_slots = postgres.get_available_slots()
+    assigned_cnt = sum(1 for w in waiting if w["status"] == "assigned")
+    waiting_cnt = sum(1 for w in waiting if w["status"] == "waiting")
 
     c1, c2, c3 = st.columns(3)
-    c1.metric("Total Waiting Pool", len(waiting))
-    c2.metric("Promoted / Assigned", sum(1 for w in waiting if w["status"] == "assigned"))
-    c3.metric("Still Waiting", sum(1 for w in waiting if w["status"] == "waiting"))
+    with c1:
+        render_kpi_card("Total Waiting Pool", len(waiting), "Standby repair requests", "#1D4ED8")
+    with c2:
+        render_kpi_card("Promoted / Assigned", assigned_cnt, "Filled vacant slots", "#0D9488")
+    with c3:
+        render_kpi_card("Still Waiting", waiting_cnt, "Ready for next cancellation", "#D97706")
 
     df = pd.DataFrame(
         [
             {
                 "Wait ID": w["wait_id"],
+                "Priority": f"P{w['priority']}",
                 "Customer": w["customer_name"],
                 "Appliance": w["appliance"],
                 "Issue": w["reported_issue"],
@@ -42,7 +49,7 @@ def render() -> None:
     st.dataframe(df, use_container_width=True, hide_index=True)
 
     st.markdown("---")
-    st.subheader("Open Technician Slots & Manual Allocation")
+    st.markdown('<div class="ops-panel-title">Open Technician Slots & Manual Allocation</div>', unsafe_allow_html=True)
     if available_slots:
         st.info(f"Currently open time slots tomorrow: **{', '.join(available_slots)}**")
         selected_slot = st.selectbox("Select an open slot to assign the next waiting customer", available_slots)

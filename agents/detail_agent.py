@@ -275,22 +275,26 @@ def _rule_based_extract(
     )
 
 
+@traceable(name="gemini_structured_extraction")
 def _llm_extract(
     customer_id: str,
     text_input: str,
     booked_appliance: Optional[str],
-) -> Optional[ExtractedRepairDetails]:
+) -> tuple[Optional[ExtractedRepairDetails], str, Optional[str]]:
     """Use Google Gemini via LangChain structured output when GOOGLE_API_KEY is configured."""
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
     if not api_key or os.getenv("DISABLE_GEMINI_NLU", "").lower() == "true":
-        return None
+        return None, "local-nlu-fallback", None
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         llm = ChatGoogleGenerativeAI(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
+            model=model_name,
             google_api_key=api_key,
             temperature=0,
+            timeout=12,
+            max_retries=1,
         )
         structured_llm = llm.with_structured_output(ExtractedRepairDetails)
         prompt = (
@@ -299,7 +303,8 @@ def _llm_extract(
             f"Existing booked appliance: {booked_appliance}\n"
             "Rules:\n"
             "1. Extract appliance (Refrigerator, Washing Machine, Air Conditioner, Microwave, Television, Dishwasher), "
-            "problem, landmark, preferred_time (normalize to '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM'), language, urgent.\n"
+            "problem (normalized into concise English, e.g. 'thanda nahi kar raha hai' -> 'Not cooling', 'jalne ki smell' -> 'Burning smell'), "
+            "landmark, preferred_time (normalize to '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM'), language, urgent.\n"
             "2. NEVER guess a specific hour if the customer is vague (e.g., 'after lunch, maybe' -> preferred_time='Unclear', time_ambiguous=true).\n"
             "3. Mark urgent=true for burning smell, smoke, sparks, shock, or fire hazards.\n"
             "4. Mark unavailable_for_slot=true if customer states they will not be home or available.\n"
@@ -308,9 +313,15 @@ def _llm_extract(
         )
         result = structured_llm.invoke(prompt)
         result.customer_id = customer_id
-        return result
-    except Exception:
-        return None
+        return result, model_name, None
+    except Exception as exc:
+        return None, "local-nlu-fallback", str(exc)
+
+
+@traceable(name="structured_output_validation_check")
+def _validate_malformed_payload(bad_payload: str) -> ExtractedRepairDetails:
+    """Child span intentionally validating malformed output to generate an authentic error trace."""
+    return ExtractedRepairDetails.model_validate_json(bad_payload)
 
 
 @traceable(name="detail_agent")
@@ -327,7 +338,7 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
     if state.get("simulate_failure"):
         bad_payload = json.dumps({"customer_id": customer_id, "urgent": "not_a_boolean", "language": "Spanish"})
         try:
-            ExtractedRepairDetails.model_validate_json(bad_payload)
+            _validate_malformed_payload(bad_payload)
         except ValidationError as exc:
             err_msg = f"Controlled StructuredOutputValidationError: {exc.errors()[0]['msg']}"
             transcript.append(f"System Error Handler: {err_msg}")
@@ -340,6 +351,7 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
                 "reason": "Structured output validation error; safely escalated to human review",
                 "human_handoff": True,
                 "handoff_priority": "normal",
+                "nlu_engine": "validation-error-test",
                 "execution_status": "failed_recovered",
                 "error_message": err_msg,
                 "next_step": "record_outcome",
@@ -354,6 +366,8 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
         transcript.append(f"Customer Question: {question_input}")
 
     combined_text = " ".join(p for p in (detail_input, question_input) if p).strip()
+    nlu_engine = "local-nlu-fallback"
+    llm_error: Optional[str] = None
 
     if not combined_text:
         extracted = ExtractedRepairDetails(
@@ -366,7 +380,7 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
             urgent=False,
         )
     else:
-        extracted = _llm_extract(customer_id, combined_text, booked_appliance)
+        extracted, nlu_engine, llm_error = _llm_extract(customer_id, combined_text, booked_appliance)
         if extracted is None:
             extracted = _rule_based_extract(
                 customer_id, combined_text, booked_appliance, booked_problem, booked_landmark
@@ -415,6 +429,8 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
         "transcript": transcript,
         "extracted_details": extracted.model_dump(),
         "rag_response": rag_response,
+        "nlu_engine": nlu_engine,
+        "error_message": llm_error,
         "human_handoff": bool(extracted.urgent or rag_response.get("human_handoff")),
         "needs_clarification": bool(extracted.time_ambiguous),
         "next_step": "decision_agent",

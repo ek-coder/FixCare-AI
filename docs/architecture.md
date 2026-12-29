@@ -19,7 +19,7 @@ flowchart TD
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
 | **Orchestration** | LangGraph (`StateGraph`) | Stateful conditional routing across `AgentState` |
-| **LLM & NLU** | LangChain + Google Gemini (`gemini-2.0-flash`) | Structured bilingual Hindi/English extraction with deterministic safety/ambiguity guards |
+| **LLM & NLU** | LangChain + Google Gemini (`gemini-3.1-flash-lite`) | Structured bilingual Hindi/English extraction with deterministic safety/ambiguity guards |
 | **RAG Knowledge Base** | FAISS + `faq.txt` + `price_list.txt` | Grounded answers for appliances, hours, and inspection fees; escalates unknown pricing |
 | **Relational Store** | PostgreSQL (`SQLAlchemy` + `psycopg2`) | Customers, visits, technicians, waiting list, call responses, and `final_schedule` |
 | **Document Store** | MongoDB (`pymongo`) | Call transcripts, extracted JSON payloads, agent logs, and human handoff queue |

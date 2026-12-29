@@ -61,6 +61,7 @@ def save_interaction_log(
     error_message: Optional[str] = None,
     customer_name: Optional[str] = None,
     appliance: Optional[str] = None,
+    nlu_engine: Optional[str] = None,
 ) -> str:
     """Persist full interaction document to call_transcripts and mirror handoffs if escalated."""
     db = get_db()
@@ -78,6 +79,7 @@ def save_interaction_log(
         "human_handoff": human_handoff,
         "handoff_priority": handoff_priority if human_handoff else "none",
         "execution_status": execution_status,
+        "nlu_engine": nlu_engine or "local-nlu-fallback",
         "error_message": error_message,
         "langsmith_run_id": langsmith_run_id,
         "langsmith_url": langsmith_url,
