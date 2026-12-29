@@ -1,0 +1,12 @@
+FixCare Official Inspection Fee Schedule:
+- Refrigerator inspection charge: ₹299
+- Washing Machine inspection charge: ₹349
+- Air Conditioner (AC) inspection charge: ₹499
+- Microwave inspection charge: ₹249
+- Television inspection charge: ₹399
+- Dishwasher inspection charge: ₹399
+
+Standard Service Policies on Pricing:
+- The inspection charge covers doorstep visit, fault diagnosis, and a written repair estimate.
+- If the customer proceeds with the repair during the same visit, the inspection charge is adjusted against the final service bill.
+- Exact spare part replacement costs (such as compressors, PCBs, motors, magnetrons, or display panels) and total repair costs cannot be quoted over the phone without physical inspection by a certified technician.

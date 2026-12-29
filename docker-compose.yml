@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fixcare_postgres
+    environment:
+      POSTGRES_USER: fixcare
+      POSTGRES_PASSWORD: fixcare_password
+      POSTGRES_DB: fixcare_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - fixcare_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fixcare -d fixcare_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mongodb:
+    image: mongo:7
+    container_name: fixcare_mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - fixcare_mongodata:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  fixcare_pgdata:
+  fixcare_mongodata:

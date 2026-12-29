@@ -1,0 +1,20 @@
+[
+  {
+    "technician_id": "T001",
+    "name": "Arjun Mehta",
+    "specialty": "Refrigerator, Air Conditioner, Dishwasher",
+    "active": true
+  },
+  {
+    "technician_id": "T002",
+    "name": "Suresh Kumar",
+    "specialty": "Television, Microwave, Air Conditioner",
+    "active": true
+  },
+  {
+    "technician_id": "T003",
+    "name": "Rohan Das",
+    "specialty": "Washing Machine, Refrigerator, Microwave",
+    "active": true
+  }
+]

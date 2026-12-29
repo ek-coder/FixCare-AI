@@ -1,0 +1,46 @@
+[
+  {
+    "wait_id": "W001",
+    "customer_name": "Neha Kapoor",
+    "phone": "+91-9876543301",
+    "appliance": "Washing Machine",
+    "reported_issue": "Water inlet valve leaking",
+    "landmark": "Near Central Mall",
+    "preferred_slot": "10:00 AM",
+    "priority": 1,
+    "status": "waiting"
+  },
+  {
+    "wait_id": "W002",
+    "customer_name": "Siddharth Rao",
+    "phone": "+91-9876543302",
+    "appliance": "Microwave",
+    "reported_issue": "Spark inside cavity",
+    "landmark": "Opposite Axis Bank",
+    "preferred_slot": "11:00 AM",
+    "priority": 2,
+    "status": "waiting"
+  },
+  {
+    "wait_id": "W003",
+    "customer_name": "Pooja Deshmukh",
+    "phone": "+91-9876543303",
+    "appliance": "Air Conditioner",
+    "reported_issue": "Annual gas top-up and servicing",
+    "landmark": "Near Galaxy Theatre",
+    "preferred_slot": "12:00 PM",
+    "priority": 3,
+    "status": "waiting"
+  },
+  {
+    "wait_id": "W004",
+    "customer_name": "Manish Tiwari",
+    "phone": "+91-9876543304",
+    "appliance": "Refrigerator",
+    "reported_issue": "Freezer frosting excessively",
+    "landmark": "Beside State Bank",
+    "preferred_slot": "02:00 PM",
+    "priority": 4,
+    "status": "waiting"
+  }
+]
