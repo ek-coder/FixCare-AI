@@ -58,7 +58,10 @@ def get_engine() -> Engine:
     if _engine is None:
         _engine = create_engine(
             get_database_url(),
-            pool_pre_ping=True,
+            pool_pre_ping=False,
+            pool_size=5,
+            max_overflow=5,
+            pool_recycle=180,
             connect_args={"connect_timeout": 8},
             future=True,
         )
@@ -325,13 +328,24 @@ def find_available_technician_for_slot(
 
 
 def get_available_slots(visit_date: Optional[date] = None) -> List[str]:
-    """Return list of standard time slots that still have at least one free technician."""
+    """Return list of standard time slots that still have at least one free technician in a single query."""
     target_date = visit_date or get_tomorrow_date()
-    available: List[str] = []
-    for slot in STANDARD_SLOTS:
-        if find_available_technician_for_slot(slot, visit_date=target_date) is not None:
-            available.append(slot)
-    return available
+    with get_engine().connect() as conn:
+        tech_count = conn.execute(
+            text("SELECT COUNT(*) FROM technicians WHERE active = TRUE")
+        ).scalar_one()
+        counts = dict(
+            conn.execute(
+                text("""
+                    SELECT time_slot, COUNT(*)
+                    FROM final_schedule
+                    WHERE visit_date = :vdate
+                    GROUP BY time_slot
+                """),
+                {"vdate": target_date},
+            ).all()
+        )
+    return [slot for slot in STANDARD_SLOTS if counts.get(slot, 0) < tech_count]
 
 
 def assign_schedule_slot(
@@ -347,7 +361,6 @@ def assign_schedule_slot(
     """Assign a technician slot in final_schedule; enforces UNIQUE(technician_id, visit_date, time_slot)."""
     target_date = visit_date or get_tomorrow_date()
     with get_engine().begin() as conn:
-        # If customer already has a row for this exact technician+date+slot, update it cleanly
         if customer_id:
             existing_same = conn.execute(
                 text("""
@@ -366,7 +379,6 @@ def assign_schedule_slot(
                     {"app": appliance, "status": booking_status, "reason": decision_reason, "id": existing_same[0]},
                 )
                 return True
-            # Remove customer's old slot elsewhere before moving
             conn.execute(
                 text("DELETE FROM final_schedule WHERE customer_id = :cid AND visit_date = :vdate"),
                 {"cid": customer_id, "vdate": target_date},
@@ -416,7 +428,6 @@ def allocate_waiting_customer_to_slot(
     if not waiting or not tech:
         return None
 
-    # Prefer customer whose preferred_slot matches or whose appliance matches technician specialty
     chosen = None
     for w in waiting:
         if w["preferred_slot"] == time_slot and w["appliance"].lower() in tech["specialty"].lower():
@@ -467,17 +478,7 @@ def allocate_waiting_customer_to_slot(
     return chosen
 
 
-def get_overview_metrics(visit_date: Optional[date] = None) -> Dict[str, Any]:
-    target_date = visit_date or get_tomorrow_date()
-    with get_engine().connect() as conn:
-        visits = [dict(r) for r in conn.execute(text("SELECT status, urgent FROM visits")).mappings().all()]
-        waiting = [dict(r) for r in conn.execute(text("SELECT status FROM waiting_list")).mappings().all()]
-        sched_count = conn.execute(
-            text("SELECT COUNT(*) FROM final_schedule WHERE visit_date = :vdate"),
-            {"vdate": target_date},
-        ).scalar_one()
-        tech_count = conn.execute(text("SELECT COUNT(*) FROM technicians WHERE active = TRUE")).scalar_one()
-
+def _compute_metrics(visits: List[Dict[str, Any]], waiting: List[Dict[str, Any]], sched_count: int, tech_count: int) -> Dict[str, Any]:
     total_visits = len(visits)
     confirmed = sum(1 for v in visits if v["status"] == "confirmed")
     cancelled = sum(1 for v in visits if v["status"] in ("cancelled", "do_not_call"))
@@ -503,4 +504,69 @@ def get_overview_metrics(visit_date: Optional[date] = None) -> Dict[str, Any]:
         "scheduled_slots": sched_count,
         "total_capacity": total_capacity,
         "utilization_pct": utilization_pct,
+    }
+
+
+def get_overview_metrics(visit_date: Optional[date] = None) -> Dict[str, Any]:
+    target_date = visit_date or get_tomorrow_date()
+    with get_engine().connect() as conn:
+        visits = [dict(r) for r in conn.execute(text("SELECT status, urgent FROM visits")).mappings().all()]
+        waiting = [dict(r) for r in conn.execute(text("SELECT status FROM waiting_list")).mappings().all()]
+        sched_count = conn.execute(
+            text("SELECT COUNT(*) FROM final_schedule WHERE visit_date = :vdate"),
+            {"vdate": target_date},
+        ).scalar_one()
+        tech_count = conn.execute(text("SELECT COUNT(*) FROM technicians WHERE active = TRUE")).scalar_one()
+    return _compute_metrics(visits, waiting, sched_count, tech_count)
+
+
+def get_overview_bundle(visit_date: Optional[date] = None) -> Dict[str, Any]:
+    """Fetch all Overview page datasets on a single database connection."""
+    target_date = visit_date or get_tomorrow_date()
+    with get_engine().connect() as conn:
+        visits = [
+            dict(r)
+            for r in conn.execute(
+                text("""
+                    SELECT c.customer_id, c.name, c.phone, c.address, c.landmark,
+                           c.language_pref, c.do_not_call,
+                           v.visit_id, v.appliance, v.reported_issue, v.visit_date,
+                           v.time_slot, v.status, v.urgent, v.notes, v.updated_at
+                    FROM customers c
+                    JOIN visits v ON c.customer_id = v.customer_id
+                    ORDER BY c.customer_id
+                """)
+            ).mappings().all()
+        ]
+        waiting = [dict(r) for r in conn.execute(text("SELECT status FROM waiting_list")).mappings().all()]
+        techs = [
+            dict(r)
+            for r in conn.execute(
+                text("SELECT technician_id, name, specialty, active FROM technicians WHERE active = TRUE ORDER BY technician_id")
+            ).mappings().all()
+        ]
+        schedule = [
+            dict(r)
+            for r in conn.execute(
+                text("""
+                    SELECT fs.id, fs.technician_id, t.name AS technician_name, t.specialty,
+                           fs.visit_date, fs.time_slot, fs.customer_id, c.name AS customer_name,
+                           fs.wait_id, w.customer_name AS waiting_customer_name,
+                           fs.appliance, fs.booking_status, fs.decision_reason, fs.updated_at
+                    FROM final_schedule fs
+                    JOIN technicians t ON fs.technician_id = t.technician_id
+                    LEFT JOIN customers c ON fs.customer_id = c.customer_id
+                    LEFT JOIN waiting_list w ON fs.wait_id = w.wait_id
+                    WHERE fs.visit_date = :visit_date
+                    ORDER BY fs.technician_id
+                """),
+                {"visit_date": target_date},
+            ).mappings().all()
+        ]
+    metrics = _compute_metrics(visits, waiting, len(schedule), len(techs))
+    return {
+        "metrics": metrics,
+        "schedule": schedule,
+        "technicians": techs,
+        "visits": visits,
     }

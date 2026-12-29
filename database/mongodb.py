@@ -62,10 +62,16 @@ def get_last_error() -> Optional[str]:
 
 
 def clear_all_logs() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
     db = get_db()
-    db.call_transcripts.delete_many({})
-    db.human_handoffs.delete_many({})
-    db.agent_logs.delete_many({})
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f1 = pool.submit(db.call_transcripts.delete_many, {})
+        f2 = pool.submit(db.human_handoffs.delete_many, {})
+        f3 = pool.submit(db.agent_logs.delete_many, {})
+        f1.result()
+        f2.result()
+        f3.result()
 
 
 def save_interaction_log(
@@ -87,6 +93,8 @@ def save_interaction_log(
     nlu_engine: Optional[str] = None,
 ) -> str:
     """Persist full interaction document to call_transcripts and mirror handoffs if escalated."""
+    from concurrent.futures import ThreadPoolExecutor
+
     db = get_db()
     now = datetime.now(timezone.utc).isoformat()
     doc: Dict[str, Any] = {
@@ -110,27 +118,7 @@ def save_interaction_log(
         "created_at": now,
     }
     res = db.call_transcripts.insert_one(doc)
-
-    if human_handoff:
-        handoff_doc = {
-            "transcript_ref": str(res.inserted_id),
-            "customer_id": customer_id,
-            "customer_name": customer_name or customer_id,
-            "visit_id": visit_id,
-            "appliance": appliance or extracted_data.get("appliance") or "Unknown",
-            "issue": extracted_data.get("problem") or reason,
-            "priority": handoff_priority,
-            "decision": decision,
-            "reason": reason,
-            "transcript": transcript,
-            "extracted_data": extracted_data,
-            "resolved": False,
-            "resolution_note": None,
-            "created_at": now,
-        }
-        db.human_handoffs.insert_one(handoff_doc)
-
-    db.agent_logs.insert_one({
+    agent_log_doc = {
         "customer_id": customer_id,
         "decision": decision,
         "reason": reason,
@@ -139,7 +127,29 @@ def save_interaction_log(
         "langsmith_url": langsmith_url,
         "error_message": error_message,
         "created_at": now,
-    })
+    }
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_log = pool.submit(db.agent_logs.insert_one, agent_log_doc)
+        if human_handoff:
+            handoff_doc = {
+                "transcript_ref": str(res.inserted_id),
+                "customer_id": customer_id,
+                "customer_name": customer_name or customer_id,
+                "visit_id": visit_id,
+                "appliance": appliance or extracted_data.get("appliance") or "Unknown",
+                "issue": extracted_data.get("problem") or reason,
+                "priority": handoff_priority,
+                "decision": decision,
+                "reason": reason,
+                "transcript": transcript,
+                "extracted_data": extracted_data,
+                "resolved": False,
+                "resolution_note": None,
+                "created_at": now,
+            }
+            pool.submit(db.human_handoffs.insert_one, handoff_doc).result()
+        f_log.result()
     return str(res.inserted_id)
 
 

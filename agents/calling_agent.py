@@ -64,6 +64,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         msg = "Call suppressed: customer previously requested Do Not Call."
         transcript.append(f"System: {msg}")
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_info["visit_id"],
             "booked_appliance": visit_info["appliance"],
@@ -93,6 +94,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         postgres.release_customer_slots(customer_id)
         postgres.log_call_response(customer_id, visit_id, raw_input, "DNC", "do_not_call", reply)
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_id,
             "booked_appliance": visit_info["appliance"],
@@ -112,6 +114,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         postgres.update_visit_status(visit_id, "unanswered", notes="Customer did not answer outbound call")
         postgres.log_call_response(customer_id, visit_id, raw_input or "No answer", "NO_ANSWER", "unanswered", reply)
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_id,
             "booked_appliance": visit_info["appliance"],
@@ -130,6 +133,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         transcript.append(f"AI Calling Agent: {reply}")
         postgres.log_call_response(customer_id, visit_id, raw_input, "1", "confirm", reply)
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_id,
             "booked_appliance": visit_info["appliance"],
@@ -146,6 +150,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         transcript.append(f"AI Calling Agent: {reply}")
         postgres.log_call_response(customer_id, visit_id, raw_input, "2", "cancel", reply)
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_id,
             "booked_appliance": visit_info["appliance"],
@@ -162,6 +167,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
         transcript.append(f"AI Calling Agent: {reply}")
         postgres.log_call_response(customer_id, visit_id, raw_input, "3", "reschedule", reply)
         return {
+            "visit_info": visit_info,
             "customer_name": visit_info["name"],
             "visit_id": visit_id,
             "booked_appliance": visit_info["appliance"],
@@ -181,6 +187,7 @@ def run_calling_agent(state: AgentState) -> Dict[str, Any]:
     transcript.append(f"AI Calling Agent: {reply}")
     postgres.log_call_response(customer_id, visit_id, raw_input, raw_input[:20], "invalid_input", reply)
     return {
+        "visit_info": visit_info,
         "customer_name": visit_info["name"],
         "visit_id": visit_id,
         "booked_appliance": visit_info["appliance"],

@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from database import postgres
+from ui_cache import cached_schedule_and_techs
 from ui_styles import render_page_header, render_technician_calendar
 
 
@@ -17,8 +18,7 @@ def render() -> None:
         badge_text=f"Calendar: {tomorrow}",
     )
 
-    schedule = postgres.get_final_schedule()
-    techs = postgres.get_technicians()
+    schedule, techs = cached_schedule_and_techs()
     slots = postgres.STANDARD_SLOTS
 
     st.markdown('<div class="ops-panel-title">Visual Technician Calendar</div>', unsafe_allow_html=True)

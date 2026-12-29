@@ -5,8 +5,8 @@ from __future__ import annotations
 import streamlit as st
 
 from agents.calling_agent import GREETING_PROMPT
-from database import postgres
 from graph.workflow import run_customer_interaction
+from ui_cache import cached_customers_with_visits, invalidate_data_caches
 from ui_styles import render_page_header, status_badge
 
 
@@ -17,7 +17,7 @@ def render() -> None:
         badge_text="LangGraph Live Pipeline",
     )
 
-    customers = postgres.get_all_customers_with_visits()
+    customers = cached_customers_with_visits()
     cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} @ {c['time_slot']})": c for c in customers}
 
     selected_label = st.selectbox("Select Booked Customer", list(cust_map.keys()))
@@ -109,6 +109,7 @@ def render() -> None:
                 question_input=question_input,
                 simulate_failure=simulate_failure,
             )
+            invalidate_data_caches()
             st.session_state["last_sim_result"] = result
 
     result = st.session_state.get("last_sim_result")

@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from database import postgres
+from ui_cache import cached_overview_bundle
 from ui_styles import (
     render_kpi_card,
     render_page_header,
@@ -30,7 +31,8 @@ def render() -> None:
         badge_text=f"Dispatch: {tomorrow}",
     )
 
-    metrics = postgres.get_overview_metrics()
+    bundle = cached_overview_bundle()
+    metrics = bundle["metrics"]
 
     # Row 1 KPIs
     r1 = st.columns(4)
@@ -89,13 +91,11 @@ def render() -> None:
 
     # Full-width visual calendar avoids column clipping at 1280px viewports
     st.markdown('<div class="ops-panel-title">Tomorrow\'s Technician Calendar</div>', unsafe_allow_html=True)
-    schedule = postgres.get_final_schedule()
-    techs = postgres.get_technicians()
-    render_technician_calendar(schedule, techs, postgres.STANDARD_SLOTS)
+    render_technician_calendar(bundle["schedule"], bundle["technicians"], postgres.STANDARD_SLOTS)
 
     st.markdown("---")
     st.markdown('<div class="ops-panel-title">Customer Visit Roster</div>', unsafe_allow_html=True)
-    visits = postgres.get_all_customers_with_visits()
+    visits = bundle["visits"]
     roster_df = pd.DataFrame(
         [
             {

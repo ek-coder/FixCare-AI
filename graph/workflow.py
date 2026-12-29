@@ -60,7 +60,7 @@ def record_outcome_node(state: AgentState) -> Dict[str, Any]:
         except Exception:
             pass
 
-    if mongodb.check_connection():
+    try:
         mongodb.save_interaction_log(
             customer_id=customer_id,
             visit_id=visit_id,
@@ -80,6 +80,8 @@ def record_outcome_node(state: AgentState) -> Dict[str, Any]:
             appliance=(state.get("extracted_details") or {}).get("appliance") or state.get("booked_appliance"),
             nlu_engine=state.get("nlu_engine") or "local-nlu-fallback",
         )
+    except Exception:
+        pass
 
     return {
         "execution_status": state.get("execution_status") or "success",

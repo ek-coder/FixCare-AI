@@ -140,8 +140,11 @@ def render() -> None:
     )
 
     if st.button("Run All 8 Verification Scenarios", type="primary"):
-        with st.spinner("Executing all 8 end-to-end multi-agent scenarios..."):
+        from ui_cache import invalidate_data_caches
+
+        with st.spinner("Resetting baseline & executing 8 live multi-agent scenarios..."):
             st.session_state["scenario_results"] = run_all_eight_scenarios()
+            invalidate_data_caches()
 
     results = st.session_state.get("scenario_results")
     if results:

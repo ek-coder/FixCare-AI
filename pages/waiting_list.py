@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from database import postgres
+from ui_cache import cached_waiting_and_slots, invalidate_data_caches
 from ui_styles import render_kpi_card, render_page_header
 
 
@@ -16,8 +17,7 @@ def render() -> None:
         badge_text="Auto-Allocation Queue",
     )
 
-    waiting = postgres.get_waiting_list()
-    available_slots = postgres.get_available_slots()
+    waiting, available_slots = cached_waiting_and_slots()
     assigned_cnt = sum(1 for w in waiting if w["status"] == "assigned")
     waiting_cnt = sum(1 for w in waiting if w["status"] == "waiting")
 
@@ -58,6 +58,7 @@ def render() -> None:
             if tech:
                 assigned = postgres.allocate_waiting_customer_to_slot(tech["technician_id"], selected_slot)
                 if assigned:
+                    invalidate_data_caches()
                     st.success(
                         f"Assigned **{assigned['wait_id']} ({assigned['customer_name']})** to "
                         f"**{tech['name']}** at **{selected_slot}**."

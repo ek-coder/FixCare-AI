@@ -11,8 +11,8 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
 
-def _sync_streamlit_secrets() -> None:
-    """Copy Streamlit Cloud Secrets into os.environ when deployed without a .env file."""
+def _sync_streamlit_secrets() -> bool:
+    """Copy Streamlit Cloud Secrets into os.environ; return True if any value changed."""
     secret_keys = (
         "DATABASE_URL",
         "MONGODB_URI",
@@ -24,22 +24,28 @@ def _sync_streamlit_secrets() -> None:
         "LANGCHAIN_PROJECT",
         "LANGCHAIN_ENDPOINT",
     )
+    changed = False
     try:
         for key in secret_keys:
             if key in st.secrets and str(st.secrets[key]).strip():
-                os.environ[key] = str(st.secrets[key]).strip()
+                val = str(st.secrets[key]).strip()
+                if os.environ.get(key) != val:
+                    os.environ[key] = val
+                    changed = True
     except Exception:
-        # Running locally without .streamlit/secrets.toml
         pass
+    return changed
 
 
-_sync_streamlit_secrets()
+_secrets_changed = _sync_streamlit_secrets()
 
 from database import mongodb, postgres
 from database.seed_data import reset_and_seed
 
-postgres.reset_engine()
-mongodb.reset_client()
+if _secrets_changed:
+    postgres.reset_engine()
+    mongodb.reset_client()
+
 from pages import (
     agent_logs,
     call_simulator,
@@ -59,6 +65,11 @@ st.set_page_config(
 )
 
 inject_css()
+
+
+@st.cache_data(ttl=45, show_spinner=False)
+def _cached_health_status() -> tuple[bool, bool]:
+    return postgres.check_connection(), mongodb.check_connection()
 
 
 def _ensure_initialized() -> None:
@@ -111,8 +122,7 @@ with st.sidebar:
             st.rerun()
 
     st.markdown("---")
-    pg_ok = postgres.check_connection()
-    mongo_ok = mongodb.check_connection()
+    pg_ok, mongo_ok = _cached_health_status()
     gemini_ok = bool(os.getenv("GOOGLE_API_KEY", "").strip())
     ls_ok = bool(os.getenv("LANGCHAIN_API_KEY", "").strip())
 
@@ -149,8 +159,12 @@ with st.sidebar:
 
     st.write("")
     if st.button("🔄  Reset Demo Data", use_container_width=True):
-        if pg_ok:
+        _cached_health_status.clear()
+        from ui_cache import invalidate_data_caches
+
+        if postgres.check_connection():
             reset_and_seed()
+            invalidate_data_caches()
             st.session_state.pop("last_sim_result", None)
             st.session_state.pop("scenario_results", None)
             st.success("Baseline data restored.")

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import streamlit as st
 
-from database import mongodb, postgres
 from graph.workflow import run_customer_interaction
+from ui_cache import cached_agent_logs, invalidate_data_caches
 from ui_styles import render_page_header
 
 
@@ -24,6 +24,7 @@ def render() -> None:
                 call_response="1",
                 detail_input="Mera fridge thanda nahi kar raha hai. Ghar ke paas City Mall hai. Kal 10 AM aa jana.",
             )
+            invalidate_data_caches()
             st.success("Successful execution trace logged.")
             st.rerun()
     with col_btn2:
@@ -34,11 +35,12 @@ def render() -> None:
                 detail_input="Test controlled validation error",
                 simulate_failure=True,
             )
+            invalidate_data_caches()
             st.warning("Controlled validation failure trace logged with safe human handoff recovery.")
             st.rerun()
 
     st.markdown("---")
-    logs = mongodb.get_all_transcripts(limit=50) if mongodb.check_connection() else []
+    logs, responses = cached_agent_logs()
     if not logs:
         st.info("No agent execution logs recorded yet. Use the Call Simulator or buttons above to generate traces.")
     else:
@@ -95,8 +97,7 @@ def render() -> None:
                     st.json(doc.get("extracted_data") or {})
 
     with st.expander("PostgreSQL Call Response Audit Log"):
-        rows = postgres.get_call_responses()
-        if rows:
-            st.dataframe(rows, use_container_width=True)
+        if responses:
+            st.dataframe(responses, use_container_width=True)
         else:
             st.caption("No call responses logged yet.")

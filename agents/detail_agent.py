@@ -328,7 +328,7 @@ def _validate_malformed_payload(bad_payload: str) -> ExtractedRepairDetails:
 def run_detail_agent(state: AgentState) -> Dict[str, Any]:
     """Extract structured repair details in Hindi/English and answer questions via FAISS RAG."""
     customer_id = state["customer_id"]
-    visit_info = postgres.get_customer_visit(customer_id) or {}
+    visit_info = state.get("visit_info") or postgres.get_customer_visit(customer_id) or {}
     booked_appliance = state.get("booked_appliance") or visit_info.get("appliance")
     booked_problem = visit_info.get("reported_issue")
     booked_landmark = visit_info.get("landmark")
@@ -398,7 +398,7 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
             if rule_check.unavailable_for_slot:
                 extracted.unavailable_for_slot = True
 
-    if extracted.landmark:
+    if extracted.landmark and extracted.landmark != booked_landmark:
         postgres.update_customer_landmark(customer_id, extracted.landmark)
 
     rag_response: Dict[str, Any] = {}

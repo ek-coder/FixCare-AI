@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from database import mongodb, postgres
+from ui_cache import cached_handoff_cases, invalidate_data_caches
 from ui_styles import render_kpi_card, render_page_header
 
 
@@ -15,7 +16,7 @@ def render() -> None:
         badge_text="MongoDB Escalation Desk",
     )
 
-    cases = mongodb.get_human_handoff_cases(include_resolved=True) if mongodb.check_connection() else []
+    cases = cached_handoff_cases()
     open_cases = [c for c in cases if not c.get("resolved")]
     urgent_cases = [c for c in open_cases if (c.get("priority") or "").lower() in ("high", "urgent")]
 
@@ -70,6 +71,7 @@ def render() -> None:
                         mongodb.resolve_human_handoff(case["customer_id"], note)
                         if case.get("visit_id"):
                             postgres.update_visit_status(case["visit_id"], status="confirmed", notes=f"Human resolved: {note}")
+                        invalidate_data_caches()
                         st.success(f"Case {case['customer_id']} marked resolved.")
                         st.rerun()
             elif case.get("resolution_note"):

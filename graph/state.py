@@ -8,6 +8,7 @@ from typing_extensions import TypedDict
 
 class AgentState(TypedDict, total=False):
     customer_id: str
+    visit_info: Dict[str, Any]
     customer_name: str
     visit_id: str
     booked_appliance: str

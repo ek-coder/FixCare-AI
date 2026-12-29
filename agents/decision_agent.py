@@ -14,7 +14,7 @@ from graph.state import AgentState
 def run_decision_agent(state: AgentState) -> Dict[str, Any]:
     """Make deterministic scheduling decisions, prevent double booking, and allocate waiting list."""
     customer_id = state["customer_id"]
-    visit_info = postgres.get_customer_visit(customer_id)
+    visit_info = state.get("visit_info") or postgres.get_customer_visit(customer_id)
     if not visit_info:
         return {
             "decision": "error",
