@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import html
+import json
+
 import pandas as pd
 import streamlit as st
 
@@ -111,23 +114,6 @@ def _render_interactive_mode() -> None:
 
         if not is_terminal:
             st.write("")
-            st.markdown("**Quick Customer Utterances:**")
-            samples = [
-                "Haan, kal aa jaana.",
-                "Yes, please confirm. Fridge is not cooling.",
-                "Near City Mall",
-                "Actually, afternoon mein possible hai?",
-                "03:00 PM",
-                "AC se ajeeb burning smell aa rahi hai.",
-                "Inspection charge kitna hai?",
-                "Please don't call me again.",
-            ]
-            row1 = st.columns(2)
-            for idx, txt in enumerate(samples):
-                if row1[idx % 2].button(txt, key=f"qs_{idx}", use_container_width=True):
-                    _send_interactive_turn(txt)
-                    st.rerun()
-
             with st.form("interactive_msg_form", clear_on_submit=True):
                 c_in, c_btn = st.columns([4, 1])
                 with c_in:
@@ -186,9 +172,33 @@ def _render_interactive_mode() -> None:
             graph_res = conv.get("last_graph_result") or {}
             if graph_res:
                 st.markdown("**Extracted Structured JSON**")
-                st.json(graph_res.get("extracted_details") or details)
+                extracted_payload = graph_res.get("extracted_details") or details
+                pretty_json = html.escape(json.dumps(extracted_payload, indent=2, ensure_ascii=False))
+                st.markdown(
+                    f'<pre style="background:#0F172A;color:#E2E8F0;padding:0.85rem 1rem;border-radius:10px;font-size:0.78rem;line-height:1.45;overflow-x:auto;margin-top:0.25rem;">{pretty_json}</pre>',
+                    unsafe_allow_html=True,
+                )
                 if graph_res.get("langsmith_run_id"):
                     st.caption(f"LangSmith Trace ID: `{graph_res.get('langsmith_run_id')}`")
+
+    if not is_terminal:
+        st.markdown("---")
+        st.markdown("**Quick Customer Utterances (Click to Send):**")
+        samples = [
+            "Haan, kal aa jaana.",
+            "Yes, please confirm. Fridge is not cooling.",
+            "Near City Mall",
+            "Actually, afternoon mein possible hai?",
+            "03:00 PM",
+            "AC se ajeeb burning smell aa rahi hai.",
+            "Inspection charge kitna hai?",
+            "Please don't call me again.",
+        ]
+        q_cols = st.columns(2)
+        for idx, txt in enumerate(samples):
+            if q_cols[idx % 2].button(txt, key=f"qs_{idx}", use_container_width=True):
+                _send_interactive_turn(txt)
+                st.rerun()
 
 
 def _run_calling_centre_scenarios() -> list[dict]:
