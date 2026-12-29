@@ -92,3 +92,26 @@ pytest -v
 ```bash
 streamlit run app.py
 ```
+
+## Deploy on Streamlit Community Cloud
+
+1. **Provision Managed Databases (Free Tier)**:
+   - **PostgreSQL**: Create a free database on **Neon** (`neon.tech`) or **Supabase** and copy its `postgresql://...` connection URI.
+   - **MongoDB**: Create a free M0 cluster on **MongoDB Atlas**, allow network access from `0.0.0.0/0`, and copy its `mongodb+srv://...` URI.
+2. **Deploy on [share.streamlit.io](https://share.streamlit.io)**:
+   - Repository: `ek-coder/FixCare-AI` · Branch: `main` · Main file path: `app.py`
+3. **Add Secrets (App Settings → Secrets)**:
+   ```toml
+   DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require"
+   MONGODB_URI = "mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/?retryWrites=true&w=majority"
+   MONGODB_DB = "fixcare_logs"
+
+   GOOGLE_API_KEY = "your-gemini-api-key"
+   GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+   LANGCHAIN_TRACING_V2 = "true"
+   LANGCHAIN_API_KEY = "your-langsmith-api-key"
+   LANGCHAIN_PROJECT = "fixcare-ai-scheduling"
+   LANGCHAIN_ENDPOINT = "https://api.smith.langchain.com"
+   ```
+4. **Open the App**: On first launch, `app.py` automatically creates the PostgreSQL schema and seeds the 10 visits, 3 technicians, and 4 waiting-list customers.

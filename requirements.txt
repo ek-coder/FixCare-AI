@@ -14,7 +14,8 @@ numpy>=1.26.0
 # Databases & Validation
 sqlalchemy>=2.0.0
 psycopg2-binary>=2.9.9
-pymongo>=4.8.0
+pymongo[srv]>=4.8.0
+dnspython>=2.6.0
 pydantic>=2.8.0
 
 # Frontend & Utilities

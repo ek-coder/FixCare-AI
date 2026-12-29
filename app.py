@@ -10,6 +10,31 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
+
+def _sync_streamlit_secrets() -> None:
+    """Copy Streamlit Cloud Secrets into os.environ when deployed without a .env file."""
+    secret_keys = (
+        "DATABASE_URL",
+        "MONGODB_URI",
+        "MONGODB_DB",
+        "GOOGLE_API_KEY",
+        "GEMINI_MODEL",
+        "LANGCHAIN_API_KEY",
+        "LANGCHAIN_TRACING_V2",
+        "LANGCHAIN_PROJECT",
+        "LANGCHAIN_ENDPOINT",
+    )
+    try:
+        for key in secret_keys:
+            if key in st.secrets and str(st.secrets[key]).strip():
+                os.environ[key] = str(st.secrets[key]).strip()
+    except Exception:
+        # Running locally without .streamlit/secrets.toml
+        pass
+
+
+_sync_streamlit_secrets()
+
 from database import mongodb, postgres
 from database.seed_data import reset_and_seed
 from pages import (
@@ -21,7 +46,7 @@ from pages import (
     test_results,
     waiting_list,
 )
-from ui_styles import inject_css
+from ui_styles import inject_css, render_page_header
 
 st.set_page_config(
     page_title="FixCare AI | Multi-Agent Repair Operations",
@@ -121,11 +146,38 @@ with st.sidebar:
 
     st.write("")
     if st.button("🔄  Reset Demo Data", use_container_width=True):
-        reset_and_seed()
-        st.session_state.pop("last_sim_result", None)
-        st.session_state.pop("scenario_results", None)
-        st.success("Baseline data restored.")
-        st.rerun()
+        if pg_ok:
+            reset_and_seed()
+            st.session_state.pop("last_sim_result", None)
+            st.session_state.pop("scenario_results", None)
+            st.success("Baseline data restored.")
+            st.rerun()
+        else:
+            st.error("PostgreSQL is offline. Configure DATABASE_URL first.")
 
-page_lookup = {name: fn for name, _, fn in PAGES}
-page_lookup[st.session_state["active_page"]]()
+if not pg_ok:
+    render_page_header(
+        "Database Configuration Required",
+        "Connect hosted PostgreSQL and MongoDB services in Streamlit Secrets to initialize FixCare AI.",
+        badge_text="Cloud Setup",
+    )
+    st.error("PostgreSQL connection is not reachable yet (`DATABASE_URL` is missing or unreachable).")
+    st.markdown("### Streamlit Community Cloud Secrets Template")
+    st.code(
+        """DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require"
+MONGODB_URI = "mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/?retryWrites=true&w=majority"
+MONGODB_DB = "fixcare_logs"
+
+GOOGLE_API_KEY = "your-gemini-api-key"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+LANGCHAIN_TRACING_V2 = "true"
+LANGCHAIN_API_KEY = "your-langsmith-api-key"
+LANGCHAIN_PROJECT = "fixcare-ai-scheduling"
+LANGCHAIN_ENDPOINT = "https://api.smith.langchain.com"
+""",
+        language="toml",
+    )
+else:
+    page_lookup = {name: fn for name, _, fn in PAGES}
+    page_lookup[st.session_state["active_page"]]()
