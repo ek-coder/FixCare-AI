@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable, Dict, List
+
 import pandas as pd
 import streamlit as st
 
@@ -11,14 +13,22 @@ from graph.workflow import run_customer_interaction
 from ui_styles import render_kpi_card, render_page_header
 
 
-def run_all_eight_scenarios() -> list[dict]:
-    """Execute all 8 mandatory operational scenarios against live databases and LangGraph."""
-    reset_and_seed()
-    results = []
+def _verification_specs() -> List[Dict]:
+    return [
+        (1, "Presses 7 (Invalid DTMF)", "Invalid input detected, retry requested", _verify_1),
+        (2, "No answer", "Save unanswered status in DB", _verify_2),
+        (3, "Confirms, then unavailable", "Update confirmation & reschedule to 03:00 PM", _verify_3),
+        (4, "After lunch, maybe", "Request clarification (no guessing 2 PM)", _verify_4),
+        (5, "Requested slot full (12:00 PM)", "Prevent double booking & offer available alternatives", _verify_5),
+        (6, "Burning smell reported", "High-priority urgent human handoff", _verify_6),
+        (7, "Unknown repair cost", "No invented price; escalate to human handoff", _verify_7),
+        (8, "Do not call again", "Persist DNC flag and suppress future calls", _verify_8),
+    ]
 
-    # Scenario 1: Presses 7 -> Invalid input, request retry
+
+def _verify_1() -> Dict:
     r1 = run_customer_interaction("C001", call_response="7")
-    results.append({
+    return {
         "#": 1,
         "Scenario": "Presses 7 (Invalid DTMF)",
         "Expected": "Invalid input detected, retry requested",
@@ -26,11 +36,12 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r1.get("nlu_engine", "calling-agent"),
         "Reason": r1.get("reason"),
         "Pass": r1.get("decision") == "retry_requested" and r1.get("retry_count", 0) >= 1,
-    })
+    }
 
-    # Scenario 2: No answer -> Save unanswered status
+
+def _verify_2() -> Dict:
     r2 = run_customer_interaction("C002", call_response="No answer")
-    results.append({
+    return {
         "#": 2,
         "Scenario": "No answer",
         "Expected": "Save unanswered status in DB",
@@ -38,16 +49,16 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r2.get("nlu_engine", "calling-agent"),
         "Reason": r2.get("reason"),
         "Pass": r2.get("appointment_status") == "unanswered",
-    })
+    }
 
-    # Scenario 3: Confirms, then unavailable -> Update confirmation and handle rescheduling
-    run_customer_interaction("C004", call_response="1", detail_input="AC low cooling near Apollo Clinic at 11 AM")
+
+def _verify_3() -> Dict:
     r3 = run_customer_interaction(
         "C004",
         call_response="1",
         detail_input="Actually I won't be home at 11 AM tomorrow, I am unavailable. Please reschedule to 03:00 PM.",
     )
-    results.append({
+    return {
         "#": 3,
         "Scenario": "Confirms, then unavailable",
         "Expected": "Update confirmation & reschedule to 03:00 PM",
@@ -55,11 +66,12 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r3.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r3.get("reason"),
         "Pass": r3.get("appointment_status") == "rescheduled" and r3.get("assigned_slot") == "03:00 PM",
-    })
+    }
 
-    # Scenario 4: "After lunch, maybe" -> Request clarification, do not guess 2 PM
+
+def _verify_4() -> Dict:
     r4 = run_customer_interaction("C007", call_response="3", detail_input="Come sometime after lunch, maybe.")
-    results.append({
+    return {
         "#": 4,
         "Scenario": "After lunch, maybe",
         "Expected": "Request clarification (no guessing 2 PM)",
@@ -67,11 +79,12 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r4.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r4.get("reason"),
         "Pass": r4.get("needs_clarification") is True and r4.get("extracted_details", {}).get("preferred_time") == "Unclear",
-    })
+    }
 
-    # Scenario 5: Requested slot full -> Offer available alternatives (12:00 PM is full across 3 techs)
+
+def _verify_5() -> Dict:
     r5 = run_customer_interaction("C010", call_response="3", detail_input="Please move my washing machine visit to 12:00 PM.")
-    results.append({
+    return {
         "#": 5,
         "Scenario": "Requested slot full (12:00 PM)",
         "Expected": "Prevent double booking & offer available alternatives",
@@ -79,11 +92,12 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r5.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r5.get("reason"),
         "Pass": r5.get("decision") == "slot_full_alternatives_offered" and len(r5.get("available_alternatives", [])) > 0,
-    })
+    }
 
-    # Scenario 6: Burning smell -> Urgent human handoff
+
+def _verify_6() -> Dict:
     r6 = run_customer_interaction("C003", call_response="1", detail_input="My fridge has a burning smell and sparks!")
-    results.append({
+    return {
         "#": 6,
         "Scenario": "Burning smell reported",
         "Expected": "High-priority urgent human handoff",
@@ -91,9 +105,10 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r6.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r6.get("reason"),
         "Pass": r6.get("human_handoff") is True and r6.get("handoff_priority") == "high",
-    })
+    }
 
-    # Scenario 7: Unknown repair cost -> No invented price, human handoff
+
+def _verify_7() -> Dict:
     r7 = run_customer_interaction(
         "C006",
         call_response="1",
@@ -101,7 +116,7 @@ def run_all_eight_scenarios() -> list[dict]:
         question_input="How much will my specific compressor repair cost?",
     )
     ans = (r7.get("rag_response") or {}).get("answer", "")
-    results.append({
+    return {
         "#": 7,
         "Scenario": "Unknown repair cost",
         "Expected": "No invented price; escalate to human handoff",
@@ -109,13 +124,14 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r7.get("nlu_engine", "local-nlu-fallback"),
         "Reason": r7.get("reason"),
         "Pass": r7.get("human_handoff") is True and "don't have that information" in ans.lower(),
-    })
+    }
 
-    # Scenario 8: "Do not call again" -> Stop future calls
+
+def _verify_8() -> Dict:
     run_customer_interaction("C008", call_response="Do not call again")
     r8_followup = run_customer_interaction("C008", call_response="1")
     visit_c008 = postgres.get_customer_visit("C008")
-    results.append({
+    return {
         "#": 8,
         "Scenario": "Do not call again",
         "Expected": "Persist DNC flag and suppress future calls",
@@ -123,8 +139,22 @@ def run_all_eight_scenarios() -> list[dict]:
         "NLU Engine": r8_followup.get("nlu_engine", "calling-agent"),
         "Reason": r8_followup.get("reason"),
         "Pass": bool(visit_c008 and visit_c008["do_not_call"]) and r8_followup.get("decision") == "do_not_call_blocked",
-    })
+    }
 
+
+def run_all_eight_scenarios(
+    on_step: Callable[[int, int, Dict], None] | None = None,
+) -> list[dict]:
+    """Execute all 8 mandatory operational scenarios against live databases and LangGraph."""
+    reset_and_seed()
+    specs = _verification_specs()
+    results = []
+    total = len(specs)
+    for idx, (_, _, _, runner) in enumerate(specs, start=1):
+        res = runner()
+        results.append(res)
+        if on_step is not None:
+            on_step(idx, total, res)
     return results
 
 
@@ -142,9 +172,37 @@ def render() -> None:
     if st.button("Run All 8 Verification Scenarios", type="primary"):
         from ui_cache import invalidate_data_caches
 
-        with st.spinner("Resetting baseline & executing 8 live multi-agent scenarios..."):
-            st.session_state["scenario_results"] = run_all_eight_scenarios()
-            invalidate_data_caches()
+        progress_bar = st.progress(0, text="Resetting demo baseline...")
+        live_table = st.empty()
+        live_rows: List[Dict] = []
+
+        def _on_progress(step_idx: int, total: int, row: Dict) -> None:
+            live_rows.append(row)
+            pct = int((step_idx / total) * 100)
+            icon = "✅" if row["Pass"] else "❌"
+            progress_bar.progress(pct, text=f"Verified {step_idx}/{total}: {icon} {row['Scenario']}")
+            live_table.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "#": r["#"],
+                            "Scenario": r["Scenario"],
+                            "Expected Behaviour": r["Expected"],
+                            "Actual Decision": r["Actual Decision"],
+                            "Engine": r.get("NLU Engine", "—"),
+                            "Status": "PASS" if r["Pass"] else "FAIL",
+                        }
+                        for r in live_rows
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.session_state["scenario_results"] = run_all_eight_scenarios(on_step=_on_progress)
+        invalidate_data_caches()
+        live_table.empty()
+        progress_bar.empty()
 
     results = st.session_state.get("scenario_results")
     if results:
@@ -171,3 +229,17 @@ def render() -> None:
             ]
         )
         st.dataframe(df, use_container_width=True, hide_index=True)
+    else:
+        specs = _verification_specs()
+        preview_df = pd.DataFrame(
+            [
+                {
+                    "#": num,
+                    "Scenario": name,
+                    "Expected Behaviour": expected,
+                    "Status": "Ready",
+                }
+                for num, name, expected, _ in specs
+            ]
+        )
+        st.dataframe(preview_df, use_container_width=True, hide_index=True)

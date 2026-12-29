@@ -17,11 +17,30 @@ FixCare AI is an industry-ready multi-agent prototype that automates outbound cu
   - **LangSmith** tracing for both successful runs and controlled validation error recovery.
 - **Interactive 7-Page Streamlit Operations Dashboard**: Overview KPIs, Call Simulator, Technician Schedule (with CSV export), Waiting List, Human Review Queue, Agent Logs & Traces, and Automated Scenario Verification.
 
+## Dual-Database Design: Why PostgreSQL & MongoDB
+
+FixCare AI intentionally pairs a relational database and a document store so each workload uses the data model best suited to its guarantees:
+
+- **PostgreSQL (`customers`, `visits`, `technicians`, `waiting_list`, `call_responses`, `final_schedule`)** stores structured relational records where ACID consistency, foreign-key integrity, and strict scheduling invariants are required. In particular, `final_schedule` enforces a database-level uniqueness constraint (`CONSTRAINT uq_technician_date_slot UNIQUE (technician_id, visit_date, time_slot)`) so two customers can never be double-booked with the same technician slot.
+- **MongoDB (`call_transcripts`, `agent_logs`, `human_handoffs`)** stores flexible, semi-structured conversational artifacts: multi-turn transcripts of varying length, bilingual extracted JSON payloads, RAG provenance, LangSmith run references, and priority escalation documents inspected via `db.human_handoffs.find({"resolved": false}, {"_id": 0}).sort({"priority": 1, "created_at": -1})`.
+
+```sql
+-- Tomorrow's Technician Schedule Query (PostgreSQL)
+SELECT fs.technician_id, t.name AS technician_name, fs.visit_date, fs.time_slot,
+       COALESCE(fs.customer_id, fs.wait_id) AS assigned_id, fs.appliance,
+       fs.booking_status, fs.decision_reason
+FROM final_schedule fs
+JOIN technicians t ON fs.technician_id = t.technician_id
+WHERE fs.visit_date = CURRENT_DATE + INTERVAL '1 day'
+ORDER BY fs.technician_id, fs.time_slot;
+```
+
 ## Repository Structure
 
 ```text
 FixCare-AI/
 ├── app.py                      # Streamlit entry point & navigation
+├── ui_cache.py                 # Cached read views with write-invalidation
 ├── ui_styles.py                # Shared dashboard theme & components
 ├── docker-compose.yml          # PostgreSQL 16 + MongoDB 7 services
 ├── requirements.txt            # Python dependencies
@@ -32,10 +51,10 @@ FixCare-AI/
 │   └── decision_agent.py       # Agent 3: Deterministic scheduler & waitlist
 ├── graph/
 │   ├── state.py                # Shared AgentState TypedDict
-│   └── workflow.py             # LangGraph StateGraph + LangSmith tracing
+│   └── workflow.py             # LangGraph StateGraph, wrap-up & LangSmith tracing
 ├── database/
 │   ├── schema.sql              # Relational schema & uniqueness constraints
-│   ├── postgres.py             # SQLAlchemy/psycopg2 scheduling engine
+│   ├── postgres.py             # SQLAlchemy/psycopg2 atomic scheduling engine
 │   ├── mongodb.py              # PyMongo transcript & handoff persistence
 │   └── seed_data.py            # Baseline seeder & demo reset utility
 ├── rag/
@@ -46,17 +65,18 @@ FixCare-AI/
 │   ├── customers.json          # 10 booked visits
 │   ├── technicians.json        # 3 technicians
 │   ├── waiting_list.json       # 4 waiting customers
-│   └── training_examples.jsonl # 10 bilingual fine-tuning JSONL examples
+│   └── training_examples.jsonl # 10 bilingual JSONL examples
 ├── pages/
 │   ├── overview.py             # Operational KPIs & schedule snapshot
-│   ├── call_simulator.py       # Live Hindi/English call simulator
+│   ├── call_simulator.py       # Two-mode AI Calling Centre & Scenario Testing
 │   ├── schedule.py             # Technician matrix, SQL & CSV export
 │   ├── waiting_list.py         # Waiting list pool & slot allocation
 │   ├── human_review.py         # Priority human handoff & resolution queue
 │   ├── agent_logs.py           # MongoDB transcripts & LangSmith traces
 │   └── test_results.py         # One-click 8-scenario verification suite
 ├── tests/
-│   └── test_scenarios.py       # Automated pytest verification suite
+│   ├── test_interactive_call.py # Sequential interactive call, wrap-up & rules 1-3
+│   └── test_scenarios.py        # Automated 8-scenario + RAG + DB test suite
 └── docs/
     ├── architecture.md         # System design, Mermaid diagram & DB queries
     ├── integration_design.md   # REST/Webhook platform integration design

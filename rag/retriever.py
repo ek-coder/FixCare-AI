@@ -103,7 +103,7 @@ class FixCareKnowledgeRetriever:
     def search(self, query: str, k: int = 3) -> List[Tuple[Document, float]]:
         return self.vectorstore.similarity_search_with_score(query, k=k)
 
-    def answer_question(self, query: str) -> Dict[str, object]:
+    def answer_question(self, query: str, default_appliance: Optional[str] = None) -> Dict[str, object]:
         """Answer a customer question strictly from the knowledge base, or trigger human handoff."""
         q_lower = query.lower().strip()
 
@@ -159,6 +159,9 @@ class FixCareKnowledgeRetriever:
                 if any(re.search(rf"\b{re.escape(a)}\b", q_lower) for a in aliases):
                     mentioned = canonical
                     break
+
+            if mentioned is None and default_appliance:
+                mentioned = default_appliance.lower()
 
             if mentioned:
                 for doc in self.documents:

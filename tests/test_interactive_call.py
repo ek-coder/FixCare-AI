@@ -1,4 +1,4 @@
-"""Automated tests for sequential Interactive Call flow and core decision rules."""
+"""Automated tests for sequential Interactive Call flow, wrap-up, and core decision rules."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import pytest
 from database import postgres
 from database.seed_data import reset_and_seed
 from graph.workflow import (
+    end_interactive_call,
     process_customer_message,
     run_customer_interaction,
     start_interactive_call,
@@ -19,7 +20,7 @@ def clean_db():
     yield
 
 
-def test_interactive_confirm_multi_turn():
+def test_interactive_confirm_multi_turn_with_wrap_up():
     state = start_interactive_call("C001")
     assert state["call_status"] == "connected"
     assert "Rahul" in state["messages"][0]["content"]
@@ -32,9 +33,22 @@ def test_interactive_confirm_multi_turn():
     assert "landmark" in t1["response"].lower()
 
     t2 = process_customer_message(state, "Near City Mall")
-    assert state["call_status"] == "completed"
+    assert state["call_status"] == "wrap_up"
     assert state["final_decision"] == "confirmed"
+    assert "anything else" in t2["response"].lower()
     assert state["customer_details"]["landmark"] == "City Mall"
+
+    # Follow-up question answered seamlessly without ending the call or overwriting Refrigerator
+    t3 = process_customer_message(state, "What is the AC inspection charge?")
+    assert "₹499" in t3["response"]
+    assert "anything else" in t3["response"].lower()
+    assert state["call_status"] == "wrap_up"
+    assert state["customer_details"]["appliance"] == "Refrigerator"
+
+    # Closing reply cuts the call politely
+    t4 = process_customer_message(state, "No, thank you! That's all.")
+    assert state["call_status"] == "completed"
+    assert "goodbye" in t4["response"].lower()
 
     visit = postgres.get_customer_visit("C001")
     assert visit is not None
@@ -42,14 +56,12 @@ def test_interactive_confirm_multi_turn():
 
 
 def test_rule_1_faq_question_never_overwrites_registered_appliance():
-    # Interactive multi-turn test
     state = start_interactive_call("C001")
     process_customer_message(state, "Yes, please confirm.")
     rag_turn = process_customer_message(state, "What is the AC inspection charge?")
     assert "₹499" in rag_turn["response"]
     assert state["customer_details"]["appliance"] == "Refrigerator"
 
-    # Direct workflow test
     res = run_customer_interaction(
         "C001",
         call_response="1",
@@ -61,7 +73,6 @@ def test_rule_1_faq_question_never_overwrites_registered_appliance():
 
 
 def test_rule_2_rescheduling_requires_new_time_or_retains_existing():
-    # Pressing 3 and asking to keep existing slot must NOT mark as rescheduled
     res = run_customer_interaction("C001", call_response="3", detail_input="Keep my existing slot")
     assert res["decision"] == "retained_existing_slot"
     assert res["appointment_status"] == "confirmed"
@@ -70,19 +81,21 @@ def test_rule_2_rescheduling_requires_new_time_or_retains_existing():
     assert visit["status"] == "confirmed"
     assert visit["time_slot"] == "10:00 AM"
 
-    # Interactive test: vague/empty reschedule asks for new time, then keeping existing slot retains it
     state = start_interactive_call("C002")
     t1 = process_customer_message(state, "3")
     assert state["call_status"] == "awaiting_slot"
-    assert "reschedule" in t1["response"].lower()
+    assert "move" in t1["response"].lower() or "reschedule" in t1["response"].lower()
 
-    process_customer_message(state, "Actually keep my existing slot")
+    t2 = process_customer_message(state, "Actually keep my existing slot")
     assert state["final_decision"] == "retained_existing_slot"
+    assert state["call_status"] == "wrap_up"
+    assert "anything else" in t2["response"].lower()
+
+    end_interactive_call(state)
     assert state["call_status"] == "completed"
 
 
 def test_rule_3_atomic_availability_prevents_double_booking():
-    # 12:00 PM is full across all 3 technicians
     res = postgres.commit_schedule_assignment(
         customer_id="C010",
         visit_id="V010",
@@ -99,15 +112,26 @@ def test_rule_3_atomic_availability_prevents_double_booking():
     assert visit["time_slot"] == "02:00 PM"
 
 
-def test_interactive_vague_afternoon_then_exact_slot():
+def test_interactive_vague_afternoon_then_exact_slot_and_wrap_up_question():
     state = start_interactive_call("C007")
     t1 = process_customer_message(state, "Actually, afternoon mein possible hai?")
     assert state["call_status"] == "awaiting_clarification"
     assert "exact" in t1["response"].lower() or "1-hour" in t1["response"].lower()
 
-    process_customer_message(state, "03:00 PM")
-    assert state["call_status"] == "completed"
+    t2 = process_customer_message(state, "03:00 PM")
+    assert state["call_status"] == "wrap_up"
     assert state["final_decision"] == "rescheduled"
+    assert "anything else" in t2["response"].lower()
+
+    # Hinglish follow-up question + polite Hindi/Hinglish close
+    t3 = process_customer_message(state, "Inspection charge kitna hai?")
+    assert "₹" in t3["response"]
+    assert state["call_status"] == "wrap_up"
+
+    t4 = process_customer_message(state, "Bas itna hi, shukriya!")
+    assert state["call_status"] == "completed"
+    assert "shukriya" in t4["response"].lower() or "bye" in t4["response"].lower()
+
     visit = postgres.get_customer_visit("C007")
     assert visit is not None
     assert visit["time_slot"] == "03:00 PM"

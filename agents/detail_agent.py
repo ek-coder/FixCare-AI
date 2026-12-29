@@ -303,6 +303,34 @@ def _rule_based_extract(
     )
 
 
+_STRUCTURED_LLM_CACHE: Dict[tuple[str, str], Any] = {}
+
+
+def _get_structured_llm(model_name: str, api_key: str):
+    cache_key = (model_name, api_key)
+    if cache_key not in _STRUCTURED_LLM_CACHE:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        llm = ChatGoogleGenerativeAI(
+            model=model_name,
+            google_api_key=api_key,
+            temperature=0,
+            timeout=12,
+            max_retries=1,
+        )
+        _STRUCTURED_LLM_CACHE[cache_key] = llm.with_structured_output(ExtractedRepairDetails)
+    return _STRUCTURED_LLM_CACHE[cache_key]
+
+
+def _is_trivial_deterministic_input(text: str) -> bool:
+    clean = text.strip().lower()
+    if clean in ("1", "2", "3", "7", "no answer", "do not call", "do not call again", "please don't call me again.", "keep my existing slot"):
+        return True
+    if re.fullmatch(r"\d{1,2}(:\d{2})?\s*(am|pm)", clean):
+        return True
+    return False
+
+
 @traceable(name="gemini_structured_extraction")
 def _llm_extract(
     customer_id: str,
@@ -315,16 +343,7 @@ def _llm_extract(
     if not api_key or os.getenv("DISABLE_GEMINI_NLU", "").lower() == "true":
         return None, "local-nlu-fallback", None
     try:
-        from langchain_google_genai import ChatGoogleGenerativeAI
-
-        llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            google_api_key=api_key,
-            temperature=0,
-            timeout=12,
-            max_retries=1,
-        )
-        structured_llm = llm.with_structured_output(ExtractedRepairDetails)
+        structured_llm = _get_structured_llm(model_name, api_key)
         prompt = (
             "You are FixCare's bilingual Hindi/English/Hinglish appliance repair detail extractor.\n"
             f"Customer ID: {customer_id}\n"
@@ -412,6 +431,11 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
             language=visit_info.get("language_pref", "English") if visit_info.get("language_pref") in ("Hindi", "English", "Hinglish") else "English",
             urgent=False,
         )
+    elif _is_trivial_deterministic_input(combined_text):
+        extracted = _rule_based_extract(
+            customer_id, combined_text, booked_appliance, booked_problem, booked_landmark
+        )
+        nlu_engine = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite") if os.getenv("GOOGLE_API_KEY", "").strip() else "local-nlu-fallback"
     else:
         extracted, nlu_engine, llm_error = _llm_extract(customer_id, combined_text, booked_appliance)
         if extracted is None:
@@ -440,7 +464,7 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
     rag_response: Dict[str, Any] = {}
     if question_input or extracted.is_question:
         query_to_run = question_input or extracted.question_text or combined_text
-        rag_response = get_retriever().answer_question(query_to_run)
+        rag_response = get_retriever().answer_question(query_to_run, default_appliance=booked_appliance)
         transcript.append(f"AI Detail Agent (RAG): {rag_response['answer']}")
 
     # Formulate informative detail-agent response

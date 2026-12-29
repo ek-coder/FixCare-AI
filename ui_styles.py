@@ -149,6 +149,11 @@ CUSTOM_CSS = """
         padding: 1rem 1.15rem;
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
         margin-bottom: 0.85rem;
+        transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .kpi-card:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
     }
     .kpi-label {
         font-size: 0.73rem;

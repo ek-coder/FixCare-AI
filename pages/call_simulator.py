@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import html
 import json
+from typing import Callable, Dict, List
 
 import pandas as pd
 import streamlit as st
 
-from database import mongodb, postgres
+from database import postgres
 from database.seed_data import reset_and_seed
 from graph.workflow import (
+    end_interactive_call,
     process_customer_message,
     run_customer_interaction,
     start_interactive_call,
@@ -24,11 +26,14 @@ STATUS_LABELS = {
     "awaiting_details": "Collecting Details",
     "awaiting_clarification": "Awaiting Exact Time",
     "awaiting_slot": "Choosing Alternative Slot",
+    "wrap_up": "Wrap-Up · Anything Else?",
     "completed": "Call Completed",
     "human_handoff": "Escalated · Human Handoff",
     "dnc_blocked": "Do Not Call",
     "unanswered": "Unanswered",
 }
+
+TERMINAL_STATUSES = ("completed", "human_handoff", "dnc_blocked", "unanswered")
 
 
 def _send_interactive_turn(text: str) -> None:
@@ -43,20 +48,30 @@ def _render_interactive_mode() -> None:
     customers = cached_customers_with_visits()
     cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} · {c['time_slot']})": c for c in customers}
 
-    top_l, top_r = st.columns([3.2, 1.0])
+    top_l, top_m, top_r = st.columns([2.8, 1.0, 0.9])
     with top_l:
         selected_label = st.selectbox("Select Customer", list(cust_map.keys()), key="cc_cust_select")
     cust = cust_map[selected_label]
 
     conv = st.session_state.get("interactive_conv")
     is_same_cust = bool(conv and conv.get("customer_id") == cust["customer_id"])
+    call_status = conv.get("call_status", "ready") if is_same_cust else "ready"
+    is_active = is_same_cust and call_status not in TERMINAL_STATUSES
 
-    with top_r:
+    with top_m:
         st.write("")
         btn_label = "🔄 Restart Call" if is_same_cust else "📞 Start Call"
         if st.button(btn_label, type="primary", use_container_width=True):
             st.session_state["interactive_conv"] = start_interactive_call(cust["customer_id"])
             st.rerun()
+
+    with top_r:
+        st.write("")
+        if is_active:
+            if st.button("📴 Cut Call", type="secondary", use_container_width=True):
+                end_interactive_call(conv)
+                invalidate_data_caches()
+                st.rerun()
 
     # Customer Details Banner
     st.markdown(
@@ -87,7 +102,7 @@ def _render_interactive_mode() -> None:
 
     conv = st.session_state["interactive_conv"]
     call_status = conv.get("call_status", "connected")
-    is_terminal = call_status in ("completed", "human_handoff", "dnc_blocked", "unanswered")
+    is_terminal = call_status in TERMINAL_STATUSES
 
     left, right = st.columns([1.35, 1.0])
 
@@ -99,27 +114,32 @@ def _render_interactive_mode() -> None:
                 bubbles.append(
                     f'<div class="chat-cust">'
                     f'<div style="font-size:0.7rem;font-weight:800;color:#475569;letter-spacing:0.05em;margin-bottom:3px;">CUSTOMER</div>'
-                    f'{msg["content"]}'
+                    f'{html.escape(msg["content"])}'
                     f"</div>"
                 )
             else:
-                agent_tag = msg.get("agent", "AI AGENT")
+                agent_tag = html.escape(msg.get("agent", "AI AGENT"))
                 bubbles.append(
                     f'<div class="chat-ai">'
                     f'<div style="font-size:0.7rem;font-weight:800;color:#1D4ED8;letter-spacing:0.05em;margin-bottom:3px;">FIXCARE AI · {agent_tag}</div>'
-                    f'{msg["content"]}'
+                    f'{html.escape(msg["content"]).replace(chr(10), "<br>")}'
                     f"</div>"
                 )
         st.markdown(f'<div class="chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
 
         if not is_terminal:
             st.write("")
+            placeholder_text = (
+                "Ask another question, change anything, or say 'No thanks, bye' to end the call..."
+                if call_status == "wrap_up"
+                else "Type a natural Hindi, Hinglish, or English reply..."
+            )
             with st.form("interactive_msg_form", clear_on_submit=True):
                 c_in, c_btn = st.columns([4, 1])
                 with c_in:
                     user_msg = st.text_input(
                         "Customer Response",
-                        placeholder="Type a natural Hindi, Hinglish, or English reply...",
+                        placeholder=placeholder_text,
                         label_visibility="collapsed",
                     )
                 with c_btn:
@@ -128,7 +148,10 @@ def _render_interactive_mode() -> None:
                     _send_interactive_turn(user_msg)
                     st.rerun()
         else:
-            st.success(f"Call session finished ({STATUS_LABELS.get(call_status, call_status)}). Click **Restart Call** or select another customer.")
+            st.success(
+                f"Call session finished ({STATUS_LABELS.get(call_status, call_status)}). "
+                "Click **Restart Call** or select another customer."
+            )
 
     with right:
         st.markdown('<div class="ops-panel-title">Live Conversation State</div>', unsafe_allow_html=True)
@@ -163,8 +186,9 @@ def _render_interactive_mode() -> None:
                     st.write(f"**Q:** {item['question']}")
                     st.info(item["answer"])
 
-        if is_terminal:
-            st.markdown("**Call Completed Summary**")
+        if conv.get("final_decision") or is_terminal:
+            summary_title = "Booking Confirmed · Wrap-Up Summary" if call_status == "wrap_up" else "Call Completed Summary"
+            st.markdown(f"**{summary_title}**")
             st.info(
                 f"**Final Decision:** `{conv.get('final_decision')}`  \n"
                 f"**Reason:** {conv.get('reason') or 'Completed'}"
@@ -183,50 +207,126 @@ def _render_interactive_mode() -> None:
 
     if not is_terminal:
         st.markdown("---")
-        st.markdown("**Quick Customer Utterances (Click to Send):**")
-        samples = [
-            "Haan, kal aa jaana.",
-            "Yes, please confirm. Fridge is not cooling.",
-            "Near City Mall",
-            "Actually, afternoon mein possible hai?",
-            "03:00 PM",
-            "AC se ajeeb burning smell aa rahi hai.",
-            "Inspection charge kitna hai?",
-            "Please don't call me again.",
-        ]
+        if call_status == "wrap_up":
+            st.markdown("**Quick Follow-Up / Wrap-Up Replies (Click to Send):**")
+            samples = [
+                "No, thank you! That's all.",
+                "Bas itna hi, shukriya!",
+                "Inspection charge kitna hai?",
+                "What are your working hours?",
+                "What appliances do you repair?",
+                "Actually, reschedule to 04:00 PM.",
+            ]
+        else:
+            st.markdown("**Quick Customer Utterances (Click to Send):**")
+            samples = [
+                "Haan, kal aa jaana.",
+                "Yes, please confirm. Fridge is not cooling.",
+                "Near City Mall",
+                "Actually, afternoon mein possible hai?",
+                "03:00 PM",
+                "AC se ajeeb burning smell aa rahi hai.",
+                "Inspection charge kitna hai?",
+                "Please don't call me again.",
+            ]
         q_cols = st.columns(2)
         for idx, txt in enumerate(samples):
-            if q_cols[idx % 2].button(txt, key=f"qs_{idx}", use_container_width=True):
+            if q_cols[idx % 2].button(txt, key=f"qs_{call_status}_{idx}", use_container_width=True):
                 _send_interactive_turn(txt)
                 st.rerun()
 
 
-def _run_calling_centre_scenarios() -> list[dict]:
-    """Run all 8 calling-centre scenarios and inspect decisions & live database updates."""
-    reset_and_seed()
-    invalidate_data_caches()
-    rows = []
+def _scenario_specs() -> List[Dict]:
+    """Metadata and runners for the 8 core Calling Centre workflow scenarios."""
+    return [
+        {
+            "id": "S1",
+            "Scenario": "Press 1",
+            "Customer": "C001 · Rahul Sharma",
+            "Trigger": "1 -> Not cooling, near City Mall",
+            "Expected": "Confirm appointment & ask if anything else",
+            "runner": _run_s1_press_1,
+        },
+        {
+            "id": "S2",
+            "Scenario": "No answer",
+            "Customer": "C002 · Priya Nair",
+            "Trigger": "No answer",
+            "Expected": "Record unanswered call",
+            "runner": _run_s2_no_answer,
+        },
+        {
+            "id": "S3",
+            "Scenario": "Confirm then unavailable",
+            "Customer": "C004 · Sneha Reddy",
+            "Trigger": "Unavailable at 11 AM -> reschedule 03:00 PM",
+            "Expected": "Handle scheduling conflict & reschedule",
+            "runner": _run_s3_unavailable_reschedule,
+        },
+        {
+            "id": "S4",
+            "Scenario": "Vague after lunch",
+            "Customer": "C007 · Rohan Deshmukh",
+            "Trigger": "Actually, afternoon mein possible hai?",
+            "Expected": "Ask for exact time",
+            "runner": _run_s4_vague_after_lunch,
+        },
+        {
+            "id": "S5",
+            "Scenario": "Full slot",
+            "Customer": "C010 · Meera Joshi",
+            "Trigger": "Please reschedule to 12:00 PM",
+            "Expected": "Suggest alternative or waiting list",
+            "runner": _run_s5_full_slot,
+        },
+        {
+            "id": "S6",
+            "Scenario": "Burning smell",
+            "Customer": "C003 · Amit Verma",
+            "Trigger": "AC se ajeeb burning smell aa rahi hai.",
+            "Expected": "Urgent human handoff",
+            "runner": _run_s6_burning_smell,
+        },
+        {
+            "id": "S7",
+            "Scenario": "Unknown cost",
+            "Customer": "C006 · Vikram Singh",
+            "Trigger": "How much will replacing my compressor cost?",
+            "Expected": "Escalate unknown FAQ",
+            "runner": _run_s7_unknown_cost,
+        },
+        {
+            "id": "S8",
+            "Scenario": "Do not call again",
+            "Customer": "C008 · Kavita Menon",
+            "Trigger": "Please don't call me again.",
+            "Expected": "Save DNC preference",
+            "runner": _run_s8_dnc,
+        },
+    ]
 
-    # 1. Press 1 -> Confirm appointment
+
+def _run_s1_press_1() -> Dict:
     s1 = start_interactive_call("C001")
     process_customer_message(s1, "1")
-    r1 = process_customer_message(s1, "Not cooling, near City Mall")
+    process_customer_message(s1, "Not cooling, near City Mall")
     v1 = postgres.get_customer_visit("C001")
-    rows.append({
+    return {
         "Scenario": "Press 1",
         "Expected": "Confirm appointment",
         "Actual": s1.get("final_decision"),
-        "Pass": s1.get("final_decision") == "confirmed" and v1 is not None and v1["status"] == "confirmed",
+        "Pass": s1.get("final_decision") == "confirmed" and s1.get("call_status") == "wrap_up" and v1 is not None and v1["status"] == "confirmed",
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s1["messages"]],
         "Trace": s1.get("execution_trace", []),
         "DB Update": f"visits.status={v1['status'] if v1 else 'N/A'}, slot={v1['time_slot'] if v1 else 'N/A'}",
-    })
+    }
 
-    # 2. No answer -> Record unanswered call
+
+def _run_s2_no_answer() -> Dict:
     s2 = start_interactive_call("C002")
     process_customer_message(s2, "No answer")
     v2 = postgres.get_customer_visit("C002")
-    rows.append({
+    return {
         "Scenario": "No answer",
         "Expected": "Record unanswered call",
         "Actual": s2.get("final_decision"),
@@ -234,17 +334,17 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s2["messages"]],
         "Trace": s2.get("execution_trace", []),
         "DB Update": f"visits.status={v2['status'] if v2 else 'N/A'}",
-    })
+    }
 
-    # 3. Confirm then unavailable -> Handle scheduling conflict
-    run_customer_interaction("C004", call_response="1", detail_input="AC low cooling near Apollo Clinic at 11:00 AM")
+
+def _run_s3_unavailable_reschedule() -> Dict:
     r3 = run_customer_interaction(
         "C004",
         call_response="1",
         detail_input="Actually I won't be home at 11 AM, I am not available. Please reschedule to 03:00 PM.",
     )
     v4 = postgres.get_customer_visit("C004")
-    rows.append({
+    return {
         "Scenario": "Confirm then unavailable",
         "Expected": "Handle scheduling conflict",
         "Actual": f"{r3.get('decision')} -> {r3.get('assigned_slot')}",
@@ -252,13 +352,14 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": r3.get("transcript", []),
         "Trace": ["Calling Agent (1)", "Detail Agent (unavailable -> 03:00 PM)", f"Decision Agent ({r3.get('reason')})"],
         "DB Update": f"visits.status={v4['status'] if v4 else 'N/A'}, slot={v4['time_slot'] if v4 else 'N/A'}",
-    })
+    }
 
-    # 4. Vague after lunch -> Ask for exact time
+
+def _run_s4_vague_after_lunch() -> Dict:
     s4 = start_interactive_call("C007")
     r4 = process_customer_message(s4, "Actually, afternoon mein possible hai?")
     v7 = postgres.get_customer_visit("C007")
-    rows.append({
+    return {
         "Scenario": "Vague after lunch",
         "Expected": "Ask for exact time",
         "Actual": s4.get("call_status"),
@@ -266,26 +367,30 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s4["messages"]],
         "Trace": s4.get("execution_trace", []),
         "DB Update": f"visits.status={v7['status'] if v7 else 'N/A'} (unchanged pending exact slot)",
-    })
+    }
 
-    # 5. Full slot -> Suggest alternative or waiting list
+
+def _run_s5_full_slot() -> Dict:
     s5 = start_interactive_call("C010")
     r5 = process_customer_message(s5, "Please reschedule to 12:00 PM")
-    rows.append({
+    return {
         "Scenario": "Full slot",
         "Expected": "Suggest alternative or waiting list",
         "Actual": s5.get("call_status"),
-        "Pass": s5.get("call_status") == "awaiting_slot" and "available slots" in r5["response"].lower(),
+        "Pass": s5.get("call_status") == "awaiting_slot" and (
+            "available" in r5["response"].lower() or "openings" in r5["response"].lower()
+        ),
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s5["messages"]],
         "Trace": s5.get("execution_trace", []),
         "DB Update": "Offered deterministic open slots: 02:00 PM, 03:00 PM, 04:00 PM",
-    })
+    }
 
-    # 6. Burning smell -> Urgent human handoff
+
+def _run_s6_burning_smell() -> Dict:
     s6 = start_interactive_call("C003")
     process_customer_message(s6, "AC se ajeeb burning smell aa rahi hai.")
     v3 = postgres.get_customer_visit("C003")
-    rows.append({
+    return {
         "Scenario": "Burning smell",
         "Expected": "Urgent human handoff",
         "Actual": s6.get("final_decision"),
@@ -293,13 +398,14 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s6["messages"]],
         "Trace": s6.get("execution_trace", []),
         "DB Update": f"visits.status={v3['status'] if v3 else 'N/A'}, urgent={v3['urgent'] if v3 else 'N/A'} (Mongo handoff logged)",
-    })
+    }
 
-    # 7. Unknown cost -> Escalate unknown FAQ
+
+def _run_s7_unknown_cost() -> Dict:
     s7 = start_interactive_call("C006")
     process_customer_message(s7, "How much will replacing my compressor cost?")
     v6 = postgres.get_customer_visit("C006")
-    rows.append({
+    return {
         "Scenario": "Unknown cost",
         "Expected": "Escalate unknown FAQ",
         "Actual": s7.get("final_decision"),
@@ -307,13 +413,14 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s7["messages"]],
         "Trace": s7.get("execution_trace", []),
         "DB Update": f"visits.status={v6['status'] if v6 else 'N/A'} (no invented pricing)",
-    })
+    }
 
-    # 8. Do not call again -> Save DNC preference
+
+def _run_s8_dnc() -> Dict:
     s8 = start_interactive_call("C008")
     process_customer_message(s8, "Please don't call me again.")
     v8 = postgres.get_customer_visit("C008")
-    rows.append({
+    return {
         "Scenario": "Do not call again",
         "Expected": "Save DNC preference",
         "Actual": s8.get("final_decision"),
@@ -321,59 +428,143 @@ def _run_calling_centre_scenarios() -> list[dict]:
         "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s8["messages"]],
         "Trace": s8.get("execution_trace", []),
         "DB Update": f"customers.do_not_call={v8['do_not_call'] if v8 else 'N/A'}, visits.status={v8['status'] if v8 else 'N/A'}",
-    })
+    }
 
+
+def _run_calling_centre_scenarios(
+    on_step: Callable[[int, int, Dict], None] | None = None,
+) -> list[dict]:
+    """Run all 8 calling-centre scenarios and inspect decisions & live database updates."""
+    reset_and_seed()
+    invalidate_data_caches()
+    specs = _scenario_specs()
+    rows: List[Dict] = []
+    total = len(specs)
+    for idx, spec in enumerate(specs, start=1):
+        res = spec["runner"]()
+        rows.append(res)
+        if on_step is not None:
+            on_step(idx, total, res)
     invalidate_data_caches()
     return rows
 
 
 def _render_scenario_testing_mode() -> None:
     st.markdown(
-        "Validate all eight operational calling scenarios sequentially, inspect agent execution traces, "
-        "and confirm PostgreSQL + MongoDB persistence."
+        "Validate all eight operational calling scenarios sequentially or individually, "
+        "inspect agent execution traces, and confirm PostgreSQL + MongoDB persistence."
     )
-    if st.button("Run All 8 Scenarios", type="primary"):
-        with st.spinner("Resetting demo data and executing all 8 scenarios..."):
-            st.session_state["cc_scenario_rows"] = _run_calling_centre_scenarios()
 
-    rows = st.session_state.get("cc_scenario_rows")
+    specs = _scenario_specs()
+    results_map: Dict[str, Dict] = {
+        r["Scenario"]: r for r in (st.session_state.get("cc_scenario_rows") or [])
+    }
+
+    b_col1, b_col2 = st.columns([1.4, 2.6])
+    with b_col1:
+        run_all_clicked = st.button("▶ Run All 8 Scenarios", type="primary", use_container_width=True)
+    with b_col2:
+        if st.button("🔄 Reset Baseline Data Only", use_container_width=True):
+            with st.spinner("Resetting PostgreSQL + MongoDB baseline..."):
+                reset_and_seed()
+                invalidate_data_caches()
+                st.session_state.pop("cc_scenario_rows", None)
+                st.session_state["cc_needs_seed"] = False
+            st.success("Baseline database reset to 10 booked visits.")
+            st.rerun()
+
+    if run_all_clicked:
+        progress_bar = st.progress(0, text="Resetting demo baseline...")
+        live_table = st.empty()
+        live_rows: List[Dict] = []
+
+        def _on_progress(step_idx: int, total: int, row: Dict) -> None:
+            live_rows.append(row)
+            pct = int((step_idx / total) * 100)
+            icon = "✅" if row["Pass"] else "❌"
+            progress_bar.progress(pct, text=f"Running {step_idx}/{total}: {icon} {row['Scenario']} -> {row['Actual']}")
+            live_table.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Scenario": r["Scenario"],
+                            "Expected Result": r["Expected"],
+                            "Actual Result": r["Actual"],
+                            "Database Update": r["DB Update"],
+                            "Status": "PASS" if r["Pass"] else "FAIL",
+                        }
+                        for r in live_rows
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        rows = _run_calling_centre_scenarios(on_step=_on_progress)
+        st.session_state["cc_scenario_rows"] = rows
+        live_table.empty()
+        progress_bar.empty()
+        results_map = {r["Scenario"]: r for r in rows}
+
+    # Immediate Scenario Matrix (loads instantly even before running)
+    rows = [results_map[s["Scenario"]] for s in specs if s["Scenario"] in results_map]
     if rows:
         passed = sum(1 for r in rows if r["Pass"])
         c1, c2 = st.columns(2)
         with c1:
-            render_kpi_card("Scenario Pass Rate", f"{passed} / {len(rows)}", "Live Postgres + MongoDB verified", "#16A34A" if passed == len(rows) else "#DC2626")
+            render_kpi_card(
+                "Scenario Pass Rate",
+                f"{passed} / {len(rows)}",
+                "Live Postgres + MongoDB verified",
+                "#16A34A" if passed == len(rows) else "#DC2626",
+            )
         with c2:
             render_kpi_card("Workflow Engine", "LangGraph + Gemini", "Multi-turn state & RAG", "#2563EB")
 
-        summary_df = pd.DataFrame(
-            [
-                {
-                    "Scenario": r["Scenario"],
-                    "Expected Result": r["Expected"],
-                    "Actual Result": r["Actual"],
-                    "Database Update": r["DB Update"],
-                    "Status": "PASS" if r["Pass"] else "FAIL",
-                }
-                for r in rows
-            ]
-        )
-        st.dataframe(summary_df, use_container_width=True, hide_index=True)
+    st.markdown("### Scenario Validation Suite")
+    for spec in specs:
+        res = results_map.get(spec["Scenario"])
+        if res:
+            badge = "✅ PASS" if res["Pass"] else "❌ FAIL"
+            status_line = f"Actual: `{res['Actual']}` · DB: `{res['DB Update']}`"
+        else:
+            badge = "⏳ Ready"
+            status_line = f"Trigger: `{spec['Trigger']}` · Expected: {spec['Expected']}"
 
-        st.markdown("### Detailed Trace & Conversation Inspector")
-        for idx, r in enumerate(rows):
-            icon = "✅" if r["Pass"] else "❌"
-            with st.expander(f"{icon} {r['Scenario']} — {r['Expected']} (Actual: {r['Actual']})", expanded=(idx == 0)):
+        col_info, col_act = st.columns([4.2, 1.0])
+        with col_info:
+            st.markdown(
+                f"**{spec['id']} · {spec['Scenario']}** ({spec['Customer']}) — **{badge}**  \n"
+                f"<span style='font-size:0.84rem;color:#475569;'>{status_line}</span>",
+                unsafe_allow_html=True,
+            )
+        with col_act:
+            if st.button("▶ Run", key=f"run_one_{spec['id']}", use_container_width=True):
+                with st.spinner(f"Running {spec['Scenario']}..."):
+                    if st.session_state.get("cc_needs_seed") and spec["id"] in ("S3", "S5", "S8"):
+                        reset_and_seed()
+                    single_res = spec["runner"]()
+                    st.session_state["cc_needs_seed"] = True
+                    invalidate_data_caches()
+                    results_map[spec["Scenario"]] = single_res
+                    st.session_state["cc_scenario_rows"] = [
+                        results_map[s["Scenario"]] for s in specs if s["Scenario"] in results_map
+                    ]
+                st.rerun()
+
+        if res:
+            with st.expander(f"Inspect {spec['id']} Trace & Conversation", expanded=False):
                 col_l, col_r = st.columns(2)
                 with col_l:
                     st.markdown("**Input Conversation**")
-                    for line in r["Conversation"]:
+                    for line in res["Conversation"]:
                         st.write(f"- {line}")
                 with col_r:
                     st.markdown("**Agent Execution Trace**")
-                    for step in r["Trace"]:
+                    for step in res["Trace"]:
                         st.write(f"• {step}")
                     st.markdown("**Database Update**")
-                    st.code(r["DB Update"], language="text")
+                    st.code(res["DB Update"], language="text")
 
 
 def render() -> None:

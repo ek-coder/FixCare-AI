@@ -67,7 +67,7 @@ st.set_page_config(
 inject_css()
 
 
-@st.cache_data(ttl=45, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def _cached_health_status() -> tuple[bool, bool]:
     return postgres.check_connection(), mongodb.check_connection()
 
@@ -165,8 +165,8 @@ with st.sidebar:
         if postgres.check_connection():
             reset_and_seed()
             invalidate_data_caches()
-            st.session_state.pop("last_sim_result", None)
-            st.session_state.pop("scenario_results", None)
+            for key in ("last_sim_result", "scenario_results", "interactive_conv", "cc_scenario_rows", "cc_needs_seed"):
+                st.session_state.pop(key, None)
             st.success("Baseline data restored.")
             st.rerun()
         else:

@@ -231,9 +231,9 @@ def start_interactive_call(customer_id: str) -> Dict[str, Any]:
         }
 
     greeting = (
-        f"Hello {first_name} ji! We're calling from FixCare to confirm your "
-        f"{appliance.lower()} repair appointment tomorrow at {time_slot}. "
-        "Would you like to confirm, cancel, or reschedule?"
+        f"Hi {first_name} ji! Calling from FixCare about your "
+        f"{appliance.lower()} repair tomorrow at {time_slot}. "
+        "Would you like to confirm, reschedule, or cancel—or do you have any quick questions?"
     )
     return {
         "customer_id": customer_id,
@@ -318,6 +318,97 @@ def _detect_turn_signals(message: str) -> Dict[str, bool]:
     }
 
 
+WRAP_UP_CLOSING_PHRASES = (
+    "no",
+    "nope",
+    "nah",
+    "nahi",
+    "na",
+    "nothing",
+    "nothing else",
+    "nothing more",
+    "no more",
+    "no thanks",
+    "no thank you",
+    "thank you",
+    "thanks",
+    "thx",
+    "dhanyavaad",
+    "shukriya",
+    "that's all",
+    "thats all",
+    "that is all",
+    "all good",
+    "i'm good",
+    "im good",
+    "bas",
+    "bas itna hi",
+    "aur kuch nahi",
+    "kuch nahi",
+    "theek hai",
+    "ok",
+    "okay",
+    "ok thanks",
+    "okay thanks",
+    "ok bye",
+    "okay bye",
+    "bye",
+    "goodbye",
+    "cut the call",
+    "hang up",
+    "end call",
+    "done",
+)
+
+
+def _is_hindi_or_hinglish(text: str) -> bool:
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        return True
+    lower = text.lower()
+    return any(
+        re.search(rf"\b{w}\b", lower)
+        for w in ("nahi", "haan", "bas", "itna", "kuch", "shukriya", "dhanyavaad", "theek", "kal", "baje", "kitna", "mera", "ji")
+    )
+
+
+def _is_wrap_up_closing(message: str, sig: Dict[str, bool]) -> bool:
+    if sig["is_question"] or sig["is_reschedule"] or sig["is_cancel"] or sig["has_time"] or sig["is_urgent"]:
+        return False
+    clean = re.sub(r"[.!?,]+", " ", message.lower()).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    if clean in WRAP_UP_CLOSING_PHRASES:
+        return True
+    return any(
+        p in clean
+        for p in (
+            "nothing else",
+            "no thank",
+            "that's all",
+            "thats all",
+            "bas itna hi",
+            "kuch nahi",
+            "aur kuch nahi",
+            "cut the call",
+            "hang up",
+            "end call",
+            "good bye",
+            "goodbye",
+        )
+    )
+
+
+def end_interactive_call(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Politely end an active interactive call session on user request."""
+    first_name = (state.get("customer_name") or "there").split()[0]
+    if state.get("call_status") in ("completed", "human_handoff", "dnc_blocked", "unanswered"):
+        return {"response": "Call is already completed.", "agent": "CALLING AGENT", "state": state}
+    reply = f"Alright {first_name} ji, thank you for speaking with FixCare! Have a wonderful day ahead. Goodbye!"
+    state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
+    state["call_status"] = "completed"
+    state["execution_trace"].append("Calling Agent: Call politely concluded (Cut Call)")
+    return {"response": reply, "agent": "CALLING AGENT", "state": state}
+
+
 def _finalize_with_workflow(
     state: Dict[str, Any],
     call_response: str,
@@ -380,8 +471,8 @@ def _finalize_with_workflow(
     if decision == "slot_full_alternatives_offered":
         alts = ", ".join(graph_res.get("available_alternatives") or [])
         reply = (
-            f"That slot is currently full across all technicians. "
-            f"Available slots tomorrow are: {alts}. Which time works best for you?"
+            f"Oops, that slot is already full across all our technicians! "
+            f"Good news though—we have openings tomorrow at: {alts}. Which time works best for you?"
         )
         state["call_status"] = "awaiting_slot"
         state["final_decision"] = None
@@ -390,8 +481,8 @@ def _finalize_with_workflow(
     elif decision == "clarification_needed" and not state["human_handoff"]:
         alts = ", ".join(graph_res.get("available_alternatives") or [])
         reply = (
-            f"To reschedule, please share a specific 1-hour slot tomorrow "
-            f"(available: {alts}), or say 'keep my existing slot'."
+            f"I'd love to get that rescheduled smoothly for you—could you pick an exact 1-hour slot tomorrow "
+            f"(we have {alts} open), or say 'keep my existing slot' if you'd rather leave it as is?"
         )
         state["call_status"] = "awaiting_clarification"
         state["final_decision"] = None
@@ -403,22 +494,22 @@ def _finalize_with_workflow(
         if ext.get("urgent"):
             reply = (
                 "Safety Alert: Please switch off the appliance immediately at the main breaker. "
-                "I've escalated your case to our priority human safety desk, and a specialist will call you right away."
+                "I've escalated your case to our priority safety desk, and a specialist will call you right away."
             )
         elif (graph_res.get("rag_response") or {}).get("human_handoff"):
             reply = (
                 f"{graph_res['rag_response']['answer']} "
-                "I've created a priority support ticket so our team can assist you directly."
+                "I've created a priority support ticket so our team can share exact details with you directly."
             )
         else:
             reply = (
-                "I've escalated this appointment to our human support desk so a coordinator can confirm the exact timing with you."
+                "I've escalated this appointment to our human support desk so a coordinator can help you sort out the exact timing."
             )
         agent_label = "DECISION AGENT"
     elif decision in ("do_not_call", "do_not_call_blocked"):
         state["call_status"] = "dnc_blocked"
         state["persistence_status"] = "Saved (DNC flag enabled)"
-        reply = "Understood. I've added your number to our Do Not Call list and stopped future calls."
+        reply = "Totally understood—I've added your number to our Do Not Call list so we won't bother you again. Have a good day!"
         agent_label = "CALLING AGENT"
     elif decision == "unanswered":
         state["call_status"] = "unanswered"
@@ -426,36 +517,41 @@ def _finalize_with_workflow(
         reply = "No answer recorded. Visit marked as unanswered for follow-up."
         agent_label = "CALLING AGENT"
     elif decision == "cancelled":
-        state["call_status"] = "completed"
+        state["call_status"] = "wrap_up"
         state["persistence_status"] = "Saved (PostgreSQL + MongoDB)"
         w = graph_res.get("waiting_allocated")
         if w:
             reply = (
-                f"Your appointment has been cancelled and the freed {w['assigned_slot']} slot "
-                f"was allocated to waiting-list customer {w['customer_name']} ({w['wait_id']})."
+                f"All done—I've cancelled tomorrow's visit and passed the {w['assigned_slot']} slot along to "
+                f"{w['customer_name']} ({w['wait_id']}) on our waitlist. Is there anything else I can help you with today?"
             )
         else:
-            reply = "Your appointment has been cancelled and the technician slot has been released."
+            reply = (
+                "All done—I've cancelled tomorrow's visit and freed up the slot. "
+                "Is there anything else I can help you with today?"
+            )
         agent_label = "DECISION AGENT"
     else:
-        state["call_status"] = "completed"
+        state["call_status"] = "wrap_up"
         state["persistence_status"] = "Saved (PostgreSQL + MongoDB)"
         tech_name = graph_res.get("assigned_technician_name") or "our technician"
         slot = graph_res.get("assigned_slot") or state["visit_info"]["time_slot"]
+        state["visit_info"]["time_slot"] = slot
+        state["customer_details"]["preferred_time"] = slot
         if decision == "retained_existing_slot":
             reply = (
-                f"Got it—I've retained your existing {state['customer_details']['appliance']} appointment "
-                f"tomorrow at {slot} with {tech_name}."
+                f"No problem at all—we'll keep things easy and stick with your existing {state['customer_details']['appliance']} slot "
+                f"tomorrow at {slot} with {tech_name}. Is there anything else I can help you with today?"
             )
         elif decision == "rescheduled":
             reply = (
-                f"All set! Your {state['customer_details']['appliance']} appointment has been rescheduled to "
-                f"tomorrow at {slot} with {tech_name}."
+                f"All sorted! I've rescheduled your {state['customer_details']['appliance']} appointment to "
+                f"tomorrow at {slot} with {tech_name}. Is there anything else I can help you with today?"
             )
         else:
             reply = (
-                f"Thank you! Your {state['customer_details']['appliance']} appointment is confirmed for "
-                f"tomorrow at {slot} with {tech_name}."
+                f"Awesome, you're all set! Your {state['customer_details']['appliance']} appointment is confirmed for "
+                f"tomorrow at {slot} with {tech_name}. Is there anything else I can help you with today?"
             )
         agent_label = "DECISION AGENT"
 
@@ -477,7 +573,7 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
     state["messages"].append({"role": "customer", "agent": "CUSTOMER", "content": clean_msg})
 
     if state["call_status"] in ("completed", "human_handoff", "dnc_blocked", "unanswered"):
-        reply = "This call session has already ended. Click 'Start New Call' to begin a new simulation."
+        reply = "This call session has already ended. Click 'Restart Call' to begin a new simulation."
         state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
         return {"response": reply, "agent": "CALLING AGENT", "state": state}
 
@@ -485,6 +581,7 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
     booked_appliance = visit_info["appliance"]
     booked_slot = visit_info["time_slot"]
     sig = _detect_turn_signals(clean_msg)
+    first_name = (state.get("customer_name") or "there").split()[0]
 
     # Immediate terminal routes regardless of turn number
     if sig["is_dnc"]:
@@ -507,33 +604,103 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
         state["execution_trace"].append("Detail Agent: Urgent electrical/burning hazard detected")
         return _finalize_with_workflow(state, call_response="1", detail_input=clean_msg)
 
+    # Wrap-up handling: customer already completed booking action & AI asked "anything else?"
+    if state["call_status"] == "wrap_up":
+        if _is_wrap_up_closing(clean_msg, sig):
+            state["call_status"] = "completed"
+            state["execution_trace"].append("Calling Agent: Customer confirmed no further requests -> call ended politely")
+            if _is_hindi_or_hinglish(clean_msg):
+                reply = f"Bahut badhiya {first_name} ji! FixCare ko choose karne ke liye shukriya, aapka din shubh ho. Bye!"
+            else:
+                reply = f"Glad I could help, {first_name} ji! Thanks for choosing FixCare—have a wonderful day ahead. Goodbye!"
+            state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
+            return {"response": reply, "agent": "CALLING AGENT", "state": state}
+
+        # Check if customer wants to ask a follow-up question or make another change
+        detail_out = run_detail_agent(
+            {
+                "customer_id": state["customer_id"],
+                "visit_info": visit_info,
+                "booked_appliance": booked_appliance,
+                "booked_time_slot": booked_slot,
+                "detail_input": clean_msg if not sig["is_question"] else "",
+                "question_input": clean_msg if sig["is_question"] else "",
+                "transcript": [],
+            }
+        )
+        ext = detail_out.get("extracted_details") or {}
+        rag = detail_out.get("rag_response") or {}
+        state["last_nlu_engine"] = detail_out.get("nlu_engine") or "local-nlu-fallback"
+
+        if rag.get("human_handoff"):
+            state["execution_trace"].append("Detail Agent (RAG): Unknown pricing/policy during wrap-up -> escalating")
+            return _finalize_with_workflow(
+                state,
+                call_response=state.get("dtmf_response") or "1",
+                detail_input="",
+                question_input=clean_msg,
+            )
+
+        if rag.get("found") and not sig["is_reschedule"] and not sig["has_time"]:
+            state["rag_history"].append({"question": clean_msg, "answer": rag["answer"]})
+            state["execution_trace"].append(f"Detail Agent (RAG): Answered follow-up from {', '.join(rag.get('sources', ['KB']))}")
+            reply = f"Sure thing! {rag['answer']}\n\nIs there anything else I can help you with today?"
+            state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
+            return {"response": reply, "agent": "DETAIL AGENT", "state": state}
+
+        if sig["is_reschedule"] or sig["has_time"] or ext.get("time_ambiguous") or (
+            ext.get("preferred_time") and ext.get("preferred_time") not in ("Unclear", booked_slot)
+        ):
+            state["intent"] = "reschedule"
+            state["dtmf_response"] = "3"
+            state["call_status"] = "connected"
+            state["execution_trace"].append("Calling Agent: Follow-up reschedule requested during wrap-up")
+            # Fall through to normal reschedule/clarification handling below
+        elif ext.get("landmark") and ext.get("landmark") != state["customer_details"].get("landmark"):
+            state["customer_details"]["landmark"] = ext["landmark"]
+            state["landmark_collected"] = True
+            state["execution_trace"].append(f"Detail Agent: Updated landmark to {ext['landmark']} during wrap-up")
+            reply = f"Got it, I've updated the landmark to {ext['landmark']} for our technician! Anything else I can help you with?"
+            state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
+            return {"response": reply, "agent": "DETAIL AGENT", "state": state}
+        else:
+            reply = (
+                "Of course! Feel free to ask about our inspection fees, service hours, or changing your slot—"
+                "or just say 'thanks, that's all' whenever you're ready to hang up."
+            )
+            state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
+            return {"response": reply, "agent": "CALLING AGENT", "state": state}
+
     # Invalid DTMF check on initial greeting
     if state["intent"] is None and sig["is_invalid_dtmf"]:
         state["execution_trace"].append(f"Calling Agent: Invalid DTMF '{clean_msg}' -> retry requested")
         res = run_customer_interaction(state["customer_id"], call_response=clean_msg)
         reply = (
-            f"Invalid input '{clean_msg}'. Please reply with 1 (confirm), 2 (cancel), "
-            "or 3 (reschedule), or let me know in your own words."
+            f"Oops, '{clean_msg}' isn't a valid option—no worries! Please reply with 1 to confirm, "
+            "2 to cancel, or 3 to reschedule, or just tell me in your own words."
         )
         state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
         state["last_graph_result"] = res
         return {"response": reply, "agent": "CALLING AGENT", "state": state, "graph_result": res}
 
-    # Run Detail Agent for NLU extraction + FAISS RAG on the current turn
-    detail_out = run_detail_agent(
-        {
-            "customer_id": state["customer_id"],
-            "visit_info": visit_info,
-            "booked_appliance": booked_appliance,
-            "booked_time_slot": booked_slot,
-            "detail_input": clean_msg if not sig["is_question"] else "",
-            "question_input": clean_msg if sig["is_question"] else "",
-            "transcript": [],
-        }
-    )
-    ext = detail_out.get("extracted_details") or {}
-    rag = detail_out.get("rag_response") or {}
-    state["last_nlu_engine"] = detail_out.get("nlu_engine") or "local-nlu-fallback"
+    # Run Detail Agent for NLU extraction + FAISS RAG on the current turn (reuse if already extracted in wrap-up fallthrough)
+    if state["intent"] == "reschedule" and "detail_out" in locals():
+        pass
+    else:
+        detail_out = run_detail_agent(
+            {
+                "customer_id": state["customer_id"],
+                "visit_info": visit_info,
+                "booked_appliance": booked_appliance,
+                "booked_time_slot": booked_slot,
+                "detail_input": clean_msg if not sig["is_question"] else "",
+                "question_input": clean_msg if sig["is_question"] else "",
+                "transcript": [],
+            }
+        )
+        ext = detail_out.get("extracted_details") or {}
+        rag = detail_out.get("rag_response") or {}
+        state["last_nlu_engine"] = detail_out.get("nlu_engine") or "local-nlu-fallback"
 
     # Rule 1: Keep registered appliance intact when FAQ question asks about another appliance
     state["customer_details"]["appliance"] = ext.get("appliance") or booked_appliance
@@ -554,16 +721,16 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
         state["execution_trace"].append(f"Detail Agent (RAG): Answered from {', '.join(rag.get('sources', ['KB']))}")
         if state["intent"] is None:
             follow_up = (
-                f"Also, would you like to confirm, cancel, or reschedule your "
-                f"{booked_appliance.lower()} appointment tomorrow at {booked_slot}?"
+                f"Also, would you like to confirm, reschedule, or cancel your "
+                f"{booked_appliance.lower()} visit tomorrow at {booked_slot}?"
             )
         elif state["intent"] == "reschedule" and not state["customer_details"].get("preferred_time"):
             follow_up = "Which time slot tomorrow would you prefer for your visit?"
         elif not state["landmark_collected"]:
             follow_up = "Could you also share a nearby landmark for our technician?"
         else:
-            follow_up = "Is there anything else before I finalize your appointment?"
-        reply = f"{rag['answer']}\n\n{follow_up}"
+            follow_up = "Anything else before I wrap up your appointment?"
+        reply = f"Sure! {rag['answer']}\n\n{follow_up}"
         state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
         return {"response": reply, "agent": "DETAIL AGENT", "state": state}
 
@@ -579,8 +746,8 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
             state["execution_trace"].append("Calling Agent: Intent = Confirm (1)")
         else:
             reply = (
-                f"I didn't quite catch that. Would you like to confirm your {booked_appliance.lower()} visit "
-                f"tomorrow at {booked_slot}, cancel it, or reschedule to another time?"
+                f"No worries—I didn't quite catch that! Would you like to confirm your {booked_appliance.lower()} visit "
+                f"tomorrow at {booked_slot}, reschedule to another time, or cancel?"
             )
             state["messages"].append({"role": "assistant", "agent": "CALLING AGENT", "content": reply})
             return {"response": reply, "agent": "CALLING AGENT", "state": state}
@@ -632,8 +799,8 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
         state["call_status"] = "awaiting_clarification"
         state["execution_trace"].append("Detail Agent: Detected vague time -> requesting exact slot")
         reply = (
-            "I want to make sure we book an exact window rather than guessing. "
-            "Could you specify a 1-hour slot tomorrow afternoon (for example, 02:00 PM, 03:00 PM, or 04:00 PM)?"
+            "I'd love to pin down an exact window rather than guessing—could you share a 1-hour slot "
+            "tomorrow afternoon that works best (like 02:00 PM, 03:00 PM, or 04:00 PM)?"
         )
         state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
         return {"response": reply, "agent": "DETAIL AGENT", "state": state}
@@ -674,8 +841,8 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
         state["call_status"] = "awaiting_slot"
         alts = ", ".join(postgres.get_available_slots())
         reply = (
-            f"Sure, let's reschedule from {booked_slot}. "
-            f"Available slots tomorrow are: {alts}. Which time works best for you?"
+            f"Of course! Let's move your visit from {booked_slot}. "
+            f"We have open slots tomorrow at: {alts}. Which time works best for you?"
         )
         state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
         return {"response": reply, "agent": "DETAIL AGENT", "state": state}
@@ -714,18 +881,18 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
 
     if state["problem_collected"] and not state["landmark_collected"]:
         reply = (
-            f"{prefix}Certainly. I've recorded your confirmation and noted the issue "
-            f"({state['customer_details']['problem']}). Could you share a nearby landmark for the technician?"
+            f"{prefix}Got it, thanks! I've noted the issue ({state['customer_details']['problem']}). "
+            "Could you quickly share a nearby landmark so our technician finds you easily?"
         )
     elif state["landmark_collected"] and not state["problem_collected"]:
         reply = (
-            f"{prefix}Thank you! I've noted the landmark ({state['customer_details']['landmark']}). "
-            f"Could you briefly confirm the current issue with your {booked_appliance.lower()}?"
+            f"{prefix}Great, I've noted your landmark ({state['customer_details']['landmark']}). "
+            f"Just to be sure, what issue are you facing with your {booked_appliance.lower()}?"
         )
     else:
         reply = (
-            f"{prefix}Certainly! I've recorded your confirmation for tomorrow at {booked_slot}. "
-            f"Could you confirm the current issue with your {booked_appliance.lower()} and share a nearby landmark?"
+            f"{prefix}Awesome, I've marked your confirmation for tomorrow at {booked_slot}! "
+            f"Just two quick things: what's the issue with your {booked_appliance.lower()}, and what's a nearby landmark?"
         )
 
     state["messages"].append({"role": "assistant", "agent": "DETAIL AGENT", "content": reply})
