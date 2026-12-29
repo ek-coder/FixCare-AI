@@ -23,8 +23,22 @@ def get_tomorrow_date() -> date:
     return date.today() + timedelta(days=1)
 
 
+_engine: Optional[Engine] = None
+_last_error: Optional[str] = None
+
+
+def _sanitize_error(msg: str) -> str:
+    """Redact credentials inside connection URIs before displaying diagnostics."""
+    import re
+    return re.sub(r"://[^/@]+@", "://***:***@", str(msg))
+
+
 def get_database_url() -> str:
     url = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip()
+    if url.startswith("psql "):
+        url = url[5:].strip()
+    if (url.startswith("'") and url.endswith("'")) or (url.startswith('"') and url.endswith('"')):
+        url = url[1:-1].strip()
     if url.startswith("postgres://"):
         url = "postgresql+psycopg2://" + url[len("postgres://") :]
     elif url.startswith("postgresql://"):
@@ -32,13 +46,22 @@ def get_database_url() -> str:
     return url
 
 
-_engine: Optional[Engine] = None
+def reset_engine() -> None:
+    global _engine
+    if _engine is not None:
+        _engine.dispose()
+        _engine = None
 
 
 def get_engine() -> Engine:
     global _engine
     if _engine is None:
-        _engine = create_engine(get_database_url(), pool_pre_ping=True, future=True)
+        _engine = create_engine(
+            get_database_url(),
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 8},
+            future=True,
+        )
     return _engine
 
 
@@ -53,12 +76,19 @@ def init_schema() -> None:
 
 
 def check_connection() -> bool:
+    global _last_error
     try:
         with get_engine().connect() as conn:
             conn.execute(text("SELECT 1"))
+        _last_error = None
         return True
-    except Exception:
+    except Exception as exc:
+        _last_error = _sanitize_error(str(exc))
         return False
+
+
+def get_last_error() -> Optional[str]:
+    return _last_error
 
 
 def get_all_customers_with_visits() -> List[Dict[str, Any]]:

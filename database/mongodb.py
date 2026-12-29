@@ -16,13 +16,28 @@ DEFAULT_MONGODB_URI = "mongodb://localhost:27017"
 DEFAULT_MONGODB_DB = "fixcare_logs"
 
 _client: Optional[MongoClient] = None
+_last_error: Optional[str] = None
+
+
+def _sanitize_error(msg: str) -> str:
+    import re
+    return re.sub(r"://[^/@]+@", "://***:***@", str(msg))
+
+
+def reset_client() -> None:
+    global _client
+    if _client is not None:
+        _client.close()
+        _client = None
 
 
 def get_mongo_client() -> MongoClient:
     global _client
     if _client is None:
-        uri = os.getenv("MONGODB_URI", DEFAULT_MONGODB_URI)
-        _client = MongoClient(uri, serverSelectionTimeoutMS=3000)
+        uri = os.getenv("MONGODB_URI", DEFAULT_MONGODB_URI).strip()
+        if (uri.startswith("'") and uri.endswith("'")) or (uri.startswith('"') and uri.endswith('"')):
+            uri = uri[1:-1].strip()
+        _client = MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
     return _client
 
 
@@ -32,11 +47,18 @@ def get_db():
 
 
 def check_connection() -> bool:
+    global _last_error
     try:
         get_mongo_client().admin.command("ping")
+        _last_error = None
         return True
-    except Exception:
+    except Exception as exc:
+        _last_error = _sanitize_error(str(exc))
         return False
+
+
+def get_last_error() -> Optional[str]:
+    return _last_error
 
 
 def clear_all_logs() -> None:

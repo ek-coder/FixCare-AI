@@ -37,6 +37,9 @@ _sync_streamlit_secrets()
 
 from database import mongodb, postgres
 from database.seed_data import reset_and_seed
+
+postgres.reset_engine()
+mongodb.reset_client()
 from pages import (
     agent_logs,
     call_simulator,
@@ -162,6 +165,10 @@ if not pg_ok:
         badge_text="Cloud Setup",
     )
     st.error("PostgreSQL connection is not reachable yet (`DATABASE_URL` is missing or unreachable).")
+    if postgres.get_last_error():
+        st.code(f"PostgreSQL diagnostic: {postgres.get_last_error()}", language="text")
+    if not mongo_ok and mongodb.get_last_error():
+        st.code(f"MongoDB diagnostic: {mongodb.get_last_error()}", language="text")
     st.markdown("### Streamlit Community Cloud Secrets Template")
     st.code(
         """DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require"
@@ -179,5 +186,7 @@ LANGCHAIN_ENDPOINT = "https://api.smith.langchain.com"
         language="toml",
     )
 else:
+    if not mongo_ok and mongodb.get_last_error():
+        st.warning(f"MongoDB Atlas is currently unreachable (`{mongodb.get_last_error()}`). Ensure `0.0.0.0/0` is allowed in MongoDB Atlas Network Access.")
     page_lookup = {name: fn for name, _, fn in PAGES}
     page_lookup[st.session_state["active_page"]]()
