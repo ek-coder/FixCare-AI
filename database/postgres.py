@@ -407,6 +407,143 @@ def assign_schedule_slot(
             return False
 
 
+def commit_schedule_assignment(
+    customer_id: str,
+    visit_id: str,
+    target_slot: str,
+    appliance: str,
+    reported_issue: Optional[str],
+    desired_status: str,
+    decision_reason: str,
+    booked_slot: str,
+    visit_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Atomically verify technician availability, commit final_schedule, and update visits in one DB transaction."""
+    target_date = visit_date or get_tomorrow_date()
+    with get_engine().begin() as conn:
+        techs = [
+            dict(r)
+            for r in conn.execute(
+                text("""
+                    SELECT t.technician_id, t.name, t.specialty
+                    FROM technicians t
+                    WHERE t.active = TRUE
+                      AND t.technician_id NOT IN (
+                          SELECT fs.technician_id
+                          FROM final_schedule fs
+                          WHERE fs.visit_date = :vdate
+                            AND fs.time_slot = :slot
+                            AND fs.customer_id IS DISTINCT FROM :cid
+                      )
+                    ORDER BY t.technician_id
+                """),
+                {"vdate": target_date, "slot": target_slot, "cid": customer_id},
+            ).mappings().all()
+        ]
+        if not techs:
+            return {"assigned": False, "technician": None, "freed_slots": []}
+
+        chosen_tech = techs[0]
+        if appliance:
+            app_lower = appliance.lower()
+            for t in techs:
+                if app_lower in t["specialty"].lower():
+                    chosen_tech = t
+                    break
+
+        freed_slots: List[Dict[str, Any]] = []
+        if target_slot != booked_slot:
+            freed_rows = conn.execute(
+                text("""
+                    DELETE FROM final_schedule
+                    WHERE customer_id = :cid AND visit_date = :vdate AND time_slot <> :slot
+                    RETURNING technician_id, time_slot
+                """),
+                {"cid": customer_id, "vdate": target_date, "slot": target_slot},
+            ).mappings().all()
+            freed_slots = [dict(r) for r in freed_rows]
+
+        tech_id = chosen_tech["technician_id"]
+        full_reason = (
+            f"Rescheduled to {target_slot} with {chosen_tech['name']} ({tech_id})"
+            if desired_status == "rescheduled"
+            else (
+                decision_reason
+                if decision_reason
+                else f"Customer available; confirmed {target_slot} with {chosen_tech['name']} ({tech_id})"
+            )
+        )
+
+        existing_same = conn.execute(
+            text("""
+                SELECT id FROM final_schedule
+                WHERE technician_id = :tid AND visit_date = :vdate AND time_slot = :slot AND customer_id = :cid
+            """),
+            {"tid": tech_id, "vdate": target_date, "slot": target_slot, "cid": customer_id},
+        ).first()
+        try:
+            if existing_same:
+                conn.execute(
+                    text("""
+                        UPDATE final_schedule
+                        SET appliance = :app, booking_status = :status, decision_reason = :reason, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                    """),
+                    {"app": appliance, "status": desired_status, "reason": full_reason, "id": existing_same[0]},
+                )
+            else:
+                conn.execute(
+                    text("DELETE FROM final_schedule WHERE customer_id = :cid AND visit_date = :vdate"),
+                    {"cid": customer_id, "vdate": target_date},
+                )
+                conn.execute(
+                    text("""
+                        INSERT INTO final_schedule
+                            (technician_id, visit_date, time_slot, customer_id, appliance, booking_status, decision_reason)
+                        VALUES
+                            (:tid, :vdate, :slot, :cid, :app, :status, :reason)
+                    """),
+                    {
+                        "tid": tech_id,
+                        "vdate": target_date,
+                        "slot": target_slot,
+                        "cid": customer_id,
+                        "app": appliance,
+                        "status": desired_status,
+                        "reason": full_reason,
+                    },
+                )
+        except IntegrityError:
+            return {"assigned": False, "technician": None, "freed_slots": []}
+
+        conn.execute(
+            text("""
+                UPDATE visits
+                SET status = :status,
+                    time_slot = :slot,
+                    appliance = :app,
+                    reported_issue = COALESCE(:issue, reported_issue),
+                    notes = :notes,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE visit_id = :vid
+            """),
+            {
+                "status": desired_status,
+                "slot": target_slot,
+                "app": appliance,
+                "issue": reported_issue,
+                "notes": full_reason,
+                "vid": visit_id,
+            },
+        )
+        return {
+            "assigned": True,
+            "technician": chosen_tech,
+            "reason": full_reason,
+            "freed_slots": freed_slots,
+        }
+
+
 def allocate_waiting_customer_to_slot(
     technician_id: str,
     time_slot: str,

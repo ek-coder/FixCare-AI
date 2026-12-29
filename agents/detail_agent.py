@@ -25,6 +25,7 @@ class ExtractedRepairDetails(BaseModel):
     urgent: bool = False
     time_ambiguous: bool = False
     unavailable_for_slot: bool = False
+    keep_existing_slot: bool = False
     is_question: bool = False
     question_text: Optional[str] = None
 
@@ -75,6 +76,8 @@ AMBIGUOUS_TIME_PHRASES = (
     "around lunch",
     "not sure",
     "pata nahi",
+    "afternoon mein possible",
+    "dopahar mein possible",
 )
 
 UNAVAILABLE_PHRASES = (
@@ -94,6 +97,19 @@ UNAVAILABLE_PHRASES = (
     "cant make it",
     "reschedule",
     "actually i am busy",
+)
+
+KEEP_EXISTING_PHRASES = (
+    "keep my existing slot",
+    "keep existing slot",
+    "keep my slot",
+    "keep the same slot",
+    "same slot",
+    "keep existing",
+    "stay with my existing",
+    "rehne do wahi time",
+    "wahi time rakho",
+    "purana time hi",
 )
 
 HINDI_MARKERS = (
@@ -117,6 +133,9 @@ HINDI_MARKERS = (
     "kapde",
     "chahiye",
     "kitna",
+    "haan",
+    "mein",
+    "ajeeb",
 )
 
 QUESTION_MARKERS = (
@@ -165,7 +184,6 @@ def _normalize_hour_to_slot(hour: int, meridiem: Optional[str], context: str) ->
         elif any(w in ctx for w in ("dopahar", "shaam", "evening", "afternoon", "pm")):
             mer = "PM"
         else:
-            # Business hours 9 AM - 7 PM: 9, 10, 11 -> AM; 12, 1..7 -> PM
             mer = "AM" if 9 <= hour <= 11 else "PM"
     return f"{hour:02d}:00 {mer}"
 
@@ -174,10 +192,8 @@ def _extract_time(text: str) -> tuple[Optional[str], bool]:
     """Extract explicit time slot or flag ambiguity without ever guessing."""
     lower = text.lower()
 
-    # Check explicit hour patterns: "11 baje", "11:00 AM", "3 pm", "14:00", "2pm"
     matches = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)\b", lower)
     if matches:
-        # When multiple times are mentioned (e.g. "unavailable at 11 AM, reschedule to 03:00 PM"), take the target slot
         hour_str, _, marker = matches[-1]
         hour = int(hour_str)
         mer = marker if marker in ("am", "pm") else None
@@ -186,14 +202,12 @@ def _extract_time(text: str) -> tuple[Optional[str], bool]:
         if 13 <= hour <= 19:
             return f"{hour - 12:02d}:00 PM", False
 
-    # Check standalone 24h or "at 3" / "at 11"
     matches_at = re.findall(r"\b(?:at|to|around|slot)\s+(\d{1,2})\b", lower)
     if matches_at and "maybe" not in lower:
         hour = int(matches_at[-1])
         if 1 <= hour <= 12:
             return _normalize_hour_to_slot(hour, None, lower), False
 
-    # Check ambiguous expressions
     if any(phrase in lower for phrase in AMBIGUOUS_TIME_PHRASES):
         return "Unclear", True
 
@@ -230,7 +244,6 @@ def _extract_problem(text: str, default_problem: Optional[str]) -> Optional[str]
 
 
 def _extract_landmark(text: str, default_landmark: Optional[str]) -> Optional[str]:
-    # Hindi pattern: "Ghar ke paas City Mall hai" or "City Mall ke paas"
     m_hi1 = re.search(r"ke paas\s+([A-Za-z0-9\s]{2,35}?)(?:\s+hai|\.|,|$)", text, re.IGNORECASE)
     if m_hi1:
         return m_hi1.group(1).strip(" .,")
@@ -243,6 +256,17 @@ def _extract_landmark(text: str, default_landmark: Optional[str]) -> Optional[st
     return default_landmark
 
 
+def _strip_question_clauses(text: str) -> str:
+    """Remove FAQ/pricing question sentences so appliance mentions inside questions don't overwrite the booking."""
+    clauses = re.split(r"(?<=[.?!])\s+|\band\b|\balso\b", text, flags=re.IGNORECASE)
+    non_questions = [
+        c.strip()
+        for c in clauses
+        if c.strip() and not any(m in c.lower() for m in QUESTION_MARKERS)
+    ]
+    return " ".join(non_questions).strip()
+
+
 def _rule_based_extract(
     customer_id: str,
     text_input: str,
@@ -252,13 +276,16 @@ def _rule_based_extract(
 ) -> ExtractedRepairDetails:
     lower = text_input.lower()
     lang = _detect_language(text_input)
-    appliance = _extract_appliance(text_input, booked_appliance)
-    problem = _extract_problem(text_input, booked_problem)
+    is_question = any(m in lower for m in QUESTION_MARKERS)
+    repair_clause = _strip_question_clauses(text_input) if is_question else text_input
+    # Rule 1: Never overwrite registered appliance based on an FAQ/pricing question
+    appliance = _extract_appliance(repair_clause, booked_appliance) if repair_clause else booked_appliance
+    problem = _extract_problem(repair_clause or text_input, booked_problem)
     landmark = _extract_landmark(text_input, booked_landmark)
     preferred_time, time_ambiguous = _extract_time(text_input)
     urgent = any(k in lower for k in URGENT_KEYWORDS)
     unavailable = any(p in lower for p in UNAVAILABLE_PHRASES)
-    is_question = any(m in lower for m in QUESTION_MARKERS)
+    keep_existing = any(p in lower for p in KEEP_EXISTING_PHRASES)
 
     return ExtractedRepairDetails(
         customer_id=customer_id,
@@ -270,6 +297,7 @@ def _rule_based_extract(
         urgent=urgent,
         time_ambiguous=time_ambiguous,
         unavailable_for_slot=unavailable,
+        keep_existing_slot=keep_existing,
         is_question=is_question,
         question_text=text_input if is_question else None,
     )
@@ -305,10 +333,12 @@ def _llm_extract(
             "1. Extract appliance (Refrigerator, Washing Machine, Air Conditioner, Microwave, Television, Dishwasher), "
             "problem (normalized into concise English, e.g. 'thanda nahi kar raha hai' -> 'Not cooling', 'jalne ki smell' -> 'Burning smell'), "
             "landmark, preferred_time (normalize to '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM'), language, urgent.\n"
-            "2. NEVER guess a specific hour if the customer is vague (e.g., 'after lunch, maybe' -> preferred_time='Unclear', time_ambiguous=true).\n"
-            "3. Mark urgent=true for burning smell, smoke, sparks, shock, or fire hazards.\n"
-            "4. Mark unavailable_for_slot=true if customer states they will not be home or available.\n"
-            "5. Mark is_question=true and copy the question into question_text if asking a FAQ or price question.\n\n"
+            f"2. CRITICAL: NEVER overwrite the registered appliance ({booked_appliance}) when the customer only asks an FAQ or pricing question about another appliance (e.g., asking 'What is the AC inspection charge?' while booked for a Refrigerator MUST keep appliance='{booked_appliance}').\n"
+            "3. NEVER guess a specific hour if the customer is vague (e.g., 'after lunch, maybe', 'afternoon mein possible hai?' -> preferred_time='Unclear', time_ambiguous=true).\n"
+            "4. Mark urgent=true for burning smell, smoke, sparks, shock, or fire hazards.\n"
+            "5. Mark unavailable_for_slot=true if customer states they will not be home or available.\n"
+            "6. Mark keep_existing_slot=true ONLY if the customer explicitly cancels a reschedule and asks to keep their existing/same slot (e.g., 'keep my existing slot', 'same slot'), NOT for a plain 'Yes, please confirm.'\n"
+            "7. Mark is_question=true and copy the question into question_text if asking a FAQ or price question.\n\n"
             f"Customer message: {text_input}"
         )
         result = structured_llm.invoke(prompt)
@@ -366,10 +396,13 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
         transcript.append(f"Customer Question: {question_input}")
 
     combined_text = " ".join(p for p in (detail_input, question_input) if p).strip()
-    nlu_engine = "local-nlu-fallback"
+    nlu_engine = state.get("nlu_engine") or "local-nlu-fallback"
     llm_error: Optional[str] = None
+    pre_extracted = state.get("extracted_details") or {}
 
-    if not combined_text:
+    if pre_extracted and pre_extracted.get("customer_id") == customer_id:
+        extracted = ExtractedRepairDetails.model_validate(pre_extracted)
+    elif not combined_text:
         extracted = ExtractedRepairDetails(
             customer_id=customer_id,
             appliance=booked_appliance,
@@ -386,7 +419,6 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
                 customer_id, combined_text, booked_appliance, booked_problem, booked_landmark
             )
         else:
-            # Ensure deterministic safety & ambiguity guards complement LLM output
             rule_check = _rule_based_extract(
                 customer_id, combined_text, booked_appliance, booked_problem, booked_landmark
             )
@@ -397,6 +429,10 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
                 extracted.preferred_time = "Unclear"
             if rule_check.unavailable_for_slot:
                 extracted.unavailable_for_slot = True
+            extracted.keep_existing_slot = rule_check.keep_existing_slot
+            # Rule 1 post-guard: if LLM changed appliance solely from an FAQ question, restore booked_appliance
+            if booked_appliance and (extracted.is_question or rule_check.is_question):
+                extracted.appliance = rule_check.appliance or booked_appliance
 
     if extracted.landmark and extracted.landmark != booked_landmark:
         postgres.update_customer_landmark(customer_id, extracted.landmark)

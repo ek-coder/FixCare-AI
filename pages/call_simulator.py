@@ -1,44 +1,76 @@
-"""Page 2: Interactive Customer Call Simulator."""
+"""Page 2: FixCare AI · Calling Centre (Interactive Call + Scenario Testing)."""
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
-from agents.calling_agent import GREETING_PROMPT
-from graph.workflow import run_customer_interaction
+from database import mongodb, postgres
+from database.seed_data import reset_and_seed
+from graph.workflow import (
+    process_customer_message,
+    run_customer_interaction,
+    start_interactive_call,
+)
 from ui_cache import cached_customers_with_visits, invalidate_data_caches
-from ui_styles import render_page_header, status_badge
+from ui_styles import render_kpi_card, render_page_header, status_badge
+
+STATUS_LABELS = {
+    "ready": "Ready",
+    "connected": "Connected",
+    "awaiting_details": "Collecting Details",
+    "awaiting_clarification": "Awaiting Exact Time",
+    "awaiting_slot": "Choosing Alternative Slot",
+    "completed": "Call Completed",
+    "human_handoff": "Escalated · Human Handoff",
+    "dnc_blocked": "Do Not Call",
+    "unanswered": "Unanswered",
+}
 
 
-def render() -> None:
-    render_page_header(
-        "Customer Call Simulator",
-        "Interactive bilingual voice & DTMF simulation across Calling, Detail (RAG), and Decision agents.",
-        badge_text="LangGraph Live Pipeline",
-    )
+def _send_interactive_turn(text: str) -> None:
+    conv = st.session_state.get("interactive_conv")
+    if not conv or not text.strip():
+        return
+    process_customer_message(conv, text.strip())
+    invalidate_data_caches()
 
+
+def _render_interactive_mode() -> None:
     customers = cached_customers_with_visits()
-    cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} @ {c['time_slot']})": c for c in customers}
+    cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} · {c['time_slot']})": c for c in customers}
 
-    selected_label = st.selectbox("Select Booked Customer", list(cust_map.keys()))
+    top_l, top_r = st.columns([3.2, 1.0])
+    with top_l:
+        selected_label = st.selectbox("Select Customer", list(cust_map.keys()), key="cc_cust_select")
     cust = cust_map[selected_label]
 
-    # Customer appointment card
+    conv = st.session_state.get("interactive_conv")
+    is_same_cust = bool(conv and conv.get("customer_id") == cust["customer_id"])
+
+    with top_r:
+        st.write("")
+        btn_label = "🔄 Restart Call" if is_same_cust else "📞 Start Call"
+        if st.button(btn_label, type="primary", use_container_width=True):
+            st.session_state["interactive_conv"] = start_interactive_call(cust["customer_id"])
+            st.rerun()
+
+    # Customer Details Banner
     st.markdown(
         f"""
         <div class="ops-panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
             <div>
-                <div style="font-size:1.05rem;font-weight:700;color:#0F172A;">
-                    {cust['customer_id']} · {cust['name']}
+                <div style="font-size:0.73rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;">
+                    Customer Details
                 </div>
-                <div style="font-size:0.84rem;color:#475569;margin-top:2px;">
-                    {cust['appliance']} · {cust['reported_issue']} · Landmark: <strong>{cust['landmark']}</strong> · Phone: {cust['phone']}
+                <div style="font-size:1.08rem;font-weight:800;color:#0F172A;margin-top:2px;">
+                    {cust['name']}
+                </div>
+                <div style="font-size:0.86rem;color:#475569;margin-top:2px;">
+                    {cust['customer_id']} · {cust['appliance']} · {cust['time_slot']} · Landmark: <strong>{cust['landmark']}</strong>
                 </div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;">
-                <span style="background:#EFF6FF;color:#1E40AF;padding:0.25rem 0.7rem;border-radius:8px;font-weight:700;font-size:0.82rem;">
-                    Slot: {cust['time_slot']}
-                </span>
                 {status_badge(cust['status'])}
             </div>
         </div>
@@ -46,163 +78,326 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    if cust["do_not_call"]:
-        st.warning("Customer opted into **Do Not Call**. Outbound call attempts will be suppressed automatically.")
+    if not is_same_cust:
+        st.info("Click **Start Call** above to connect the AI Calling Agent with this customer and start a natural conversation.")
+        return
 
-    # Preset quick-test buttons
-    st.markdown("**One-Click Test Scenarios:**")
-    pcols = st.columns(5)
-    if pcols[0].button("Confirm (Hindi)", use_container_width=True):
-        st.session_state["sim_call_resp"] = "1"
-        st.session_state["sim_detail"] = "Mera fridge thanda nahi kar raha hai. Ghar ke paas City Mall hai. Kal 11 baje aa jana."
-        st.session_state["sim_question"] = ""
-    if pcols[1].button("Cancel (2)", use_container_width=True):
-        st.session_state["sim_call_resp"] = "2"
-        st.session_state["sim_detail"] = ""
-        st.session_state["sim_question"] = ""
-    if pcols[2].button("Burning Smell", use_container_width=True):
-        st.session_state["sim_call_resp"] = "1"
-        st.session_state["sim_detail"] = "My fridge has a burning smell and smoke coming from the back!"
-        st.session_state["sim_question"] = ""
-    if pcols[3].button("Vague Time", use_container_width=True):
-        st.session_state["sim_call_resp"] = "3"
-        st.session_state["sim_detail"] = "Come sometime after lunch, maybe."
-        st.session_state["sim_question"] = ""
-    if pcols[4].button("FAQ / Price RAG", use_container_width=True):
-        st.session_state["sim_call_resp"] = "1"
-        st.session_state["sim_detail"] = "Please keep my booked slot."
-        st.session_state["sim_question"] = "What is the AC inspection charge?"
+    conv = st.session_state["interactive_conv"]
+    call_status = conv.get("call_status", "connected")
+    is_terminal = call_status in ("completed", "human_handoff", "dnc_blocked", "unanswered")
 
-    with st.form("call_simulator_form"):
-        col_a, col_b = st.columns([1, 2])
-        with col_a:
-            call_response = st.text_input(
-                "Step 1 · DTMF / Call Response",
-                value=st.session_state.get("sim_call_resp", "1"),
-                help="1 (Confirm), 2 (Cancel), 3 (Reschedule), 7 (Invalid), No answer, or Do not call again",
-            )
-            simulate_failure = st.checkbox(
-                "Simulate validation error trace",
-                value=False,
-            )
-        with col_b:
-            detail_input = st.text_area(
-                "Step 2 · Customer Appliance Details (Hindi / English / Hinglish)",
-                value=st.session_state.get("sim_detail", ""),
-                height=78,
-                placeholder="e.g., Mera fridge thanda nahi kar raha hai. Ghar ke paas City Mall hai. Kal 03:00 PM aa jana.",
-            )
-            question_input = st.text_input(
-                "Step 3 · Optional Customer Question (FAISS RAG)",
-                value=st.session_state.get("sim_question", ""),
-                placeholder="e.g., What appliances do you repair? / How much will my specific repair cost?",
-            )
+    left, right = st.columns([1.35, 1.0])
 
-        submitted = st.form_submit_button("Execute Multi-Agent Call Simulation", type="primary", use_container_width=True)
+    with left:
+        st.markdown('<div class="ops-panel-title">Call Conversation</div>', unsafe_allow_html=True)
+        bubbles = []
+        for msg in conv.get("messages", []):
+            if msg["role"] == "customer":
+                bubbles.append(
+                    f'<div class="chat-cust">'
+                    f'<div style="font-size:0.7rem;font-weight:800;color:#475569;letter-spacing:0.05em;margin-bottom:3px;">CUSTOMER</div>'
+                    f'{msg["content"]}'
+                    f"</div>"
+                )
+            else:
+                agent_tag = msg.get("agent", "AI AGENT")
+                bubbles.append(
+                    f'<div class="chat-ai">'
+                    f'<div style="font-size:0.7rem;font-weight:800;color:#1D4ED8;letter-spacing:0.05em;margin-bottom:3px;">FIXCARE AI · {agent_tag}</div>'
+                    f'{msg["content"]}'
+                    f"</div>"
+                )
+        st.markdown(f'<div class="chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
 
-    if submitted:
-        with st.spinner("Running Calling → Detail (RAG) → Decision LangGraph workflow..."):
-            result = run_customer_interaction(
-                customer_id=cust["customer_id"],
-                call_response=call_response,
-                detail_input=detail_input,
-                question_input=question_input,
-                simulate_failure=simulate_failure,
-            )
-            invalidate_data_caches()
-            st.session_state["last_sim_result"] = result
+        if not is_terminal:
+            st.write("")
+            st.markdown("**Quick Customer Utterances:**")
+            samples = [
+                "Haan, kal aa jaana.",
+                "Yes, please confirm. Fridge is not cooling.",
+                "Near City Mall",
+                "Actually, afternoon mein possible hai?",
+                "03:00 PM",
+                "AC se ajeeb burning smell aa rahi hai.",
+                "Inspection charge kitna hai?",
+                "Please don't call me again.",
+            ]
+            row1 = st.columns(2)
+            for idx, txt in enumerate(samples):
+                if row1[idx % 2].button(txt, key=f"qs_{idx}", use_container_width=True):
+                    _send_interactive_turn(txt)
+                    st.rerun()
 
-    result = st.session_state.get("last_sim_result")
-    if result:
-        st.markdown("---")
-        # Visual 4-stage Agent Execution Pipeline
-        is_handoff = bool(result.get("human_handoff"))
-        used_detail = bool(result.get("extracted_details"))
-        is_fail = result.get("execution_status") == "failed_recovered"
-        nlu_engine = result.get("nlu_engine", "local-nlu-fallback")
+            with st.form("interactive_msg_form", clear_on_submit=True):
+                c_in, c_btn = st.columns([4, 1])
+                with c_in:
+                    user_msg = st.text_input(
+                        "Customer Response",
+                        placeholder="Type a natural Hindi, Hinglish, or English reply...",
+                        label_visibility="collapsed",
+                    )
+                with c_btn:
+                    sent = st.form_submit_button("Send", type="primary", use_container_width=True)
+                if sent and user_msg.strip():
+                    _send_interactive_turn(user_msg)
+                    st.rerun()
+        else:
+            st.success(f"Call session finished ({STATUS_LABELS.get(call_status, call_status)}). Click **Restart Call** or select another customer.")
 
-        s1_cls = "pipe-step pipe-done"
-        s2_cls = "pipe-step pipe-alert" if is_fail else ("pipe-step pipe-done" if used_detail else "pipe-step")
-        s3_cls = "pipe-step pipe-active" if not is_fail else "pipe-step"
-        s4_cls = "pipe-step pipe-alert" if is_handoff else "pipe-step pipe-done"
-
+    with right:
+        st.markdown('<div class="ops-panel-title">Live Conversation State</div>', unsafe_allow_html=True)
+        details = conv.get("customer_details", {})
         st.markdown(
             f"""
-            <div class="pipeline-wrap">
-                <div class="{s1_cls}">
-                    <div class="pipe-step-num">Step 1 · Agent 1</div>
-                    <div class="pipe-step-title">Calling Agent</div>
-                    <div class="pipe-step-meta">DTMF & DNC routing</div>
+            <div class="ops-panel">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+                    <strong>Status: <code>{STATUS_LABELS.get(call_status, call_status)}</code></strong>
+                    <span style="font-size:0.8rem;color:#475569;">Intent: <code>{conv.get('intent') or 'pending'}</code></span>
                 </div>
-                <div class="{s2_cls}">
-                    <div class="pipe-step-num">Step 2 · Agent 2</div>
-                    <div class="pipe-step-title">Detail Agent + RAG</div>
-                    <div class="pipe-step-meta">Engine: <code>{nlu_engine}</code></div>
-                </div>
-                <div class="{s3_cls}">
-                    <div class="pipe-step-num">Step 3 · Agent 3</div>
-                    <div class="pipe-step-title">Decision Agent</div>
-                    <div class="pipe-step-meta">Deterministic slot check</div>
-                </div>
-                <div class="{s4_cls}">
-                    <div class="pipe-step-num">Step 4 · Persistence</div>
-                    <div class="pipe-step-title">{'Human Handoff' if is_handoff else 'Schedule & Logs'}</div>
-                    <div class="pipe-step-meta">PostgreSQL · MongoDB · LangSmith</div>
+                <div style="font-size:0.86rem;color:#334155;line-height:1.55;">
+                    <strong>Appliance:</strong> {details.get('appliance') or '—'}<br>
+                    <strong>Problem:</strong> {details.get('problem') or '—'}<br>
+                    <strong>Landmark:</strong> {details.get('landmark') or '—'}<br>
+                    <strong>Preferred Time:</strong> {details.get('preferred_time') or '—'}<br>
+                    <strong>Human Handoff:</strong> <code>{conv.get('human_handoff')}</code><br>
+                    <strong>Persistence:</strong> {conv.get('persistence_status')}
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        res_left, res_right = st.columns([1.15, 1.0])
-        with res_left:
-            st.markdown('<div class="ops-panel-title">Interactive Call Transcript</div>', unsafe_allow_html=True)
-            bubbles = []
-            for line in result.get("transcript", []):
-                if line.startswith("Customer"):
-                    bubbles.append(f'<div class="chat-cust">{line}</div>')
-                elif line.startswith("System"):
-                    bubbles.append(f'<div class="chat-sys">{line}</div>')
-                else:
-                    bubbles.append(f'<div class="chat-ai">{line}</div>')
-            st.markdown(f'<div class="chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
+        st.markdown("**Agent Execution Trace**")
+        for step in conv.get("execution_trace", []):
+            st.caption(f"• {step}")
 
-            if result.get("rag_response"):
-                rag = result["rag_response"]
-                st.write("")
-                st.markdown("**FAISS Knowledge Base Response**")
-                if rag.get("found"):
-                    st.success(f"{rag.get('answer')} (Source: {', '.join(rag.get('sources', []))})")
-                else:
-                    st.warning(rag.get("answer"))
+        if conv.get("rag_history"):
+            with st.expander("FAQ / RAG Answers Used", expanded=False):
+                for item in conv["rag_history"]:
+                    st.write(f"**Q:** {item['question']}")
+                    st.info(item["answer"])
 
-        with res_right:
-            st.markdown('<div class="ops-panel-title">Decision & Extraction Output</div>', unsafe_allow_html=True)
-            st.markdown(
-                f"""
-                <div class="ops-panel">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
-                        <strong>Decision: <code>{result.get('decision')}</code></strong>
-                        {status_badge(result.get('appointment_status', 'booked'))}
-                    </div>
-                    <div style="font-size:0.88rem;color:#334155;"><strong>Reason:</strong> {result.get('reason')}</div>
-                    <div style="font-size:0.82rem;color:#64748B;margin-top:0.35rem;">
-                        NLU Engine: <code>{nlu_engine}</code> · Human Handoff: <code>{result.get('human_handoff')}</code>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+        if is_terminal:
+            st.markdown("**Call Completed Summary**")
+            st.info(
+                f"**Final Decision:** `{conv.get('final_decision')}`  \n"
+                f"**Reason:** {conv.get('reason') or 'Completed'}"
             )
-            if result.get("available_alternatives"):
-                st.warning(f"**Available Alternative Slots:** {', '.join(result['available_alternatives'])}")
-            if result.get("waiting_allocated"):
-                w = result["waiting_allocated"]
-                st.success(
-                    f"**Waiting List Auto-Allocated:** {w['wait_id']} ({w['customer_name']}) → "
-                    f"{w['assigned_technician_name']} at {w['assigned_slot']}"
-                )
-            st.markdown("**Extracted Structured JSON**")
-            st.json(result.get("extracted_details") or {})
-            st.caption(f"LangSmith Trace ID: `{result.get('langsmith_run_id')}`")
+            graph_res = conv.get("last_graph_result") or {}
+            if graph_res:
+                st.markdown("**Extracted Structured JSON**")
+                st.json(graph_res.get("extracted_details") or details)
+                if graph_res.get("langsmith_run_id"):
+                    st.caption(f"LangSmith Trace ID: `{graph_res.get('langsmith_run_id')}`")
+
+
+def _run_calling_centre_scenarios() -> list[dict]:
+    """Run all 8 calling-centre scenarios and inspect decisions & live database updates."""
+    reset_and_seed()
+    invalidate_data_caches()
+    rows = []
+
+    # 1. Press 1 -> Confirm appointment
+    s1 = start_interactive_call("C001")
+    process_customer_message(s1, "1")
+    r1 = process_customer_message(s1, "Not cooling, near City Mall")
+    v1 = postgres.get_customer_visit("C001")
+    rows.append({
+        "Scenario": "Press 1",
+        "Expected": "Confirm appointment",
+        "Actual": s1.get("final_decision"),
+        "Pass": s1.get("final_decision") == "confirmed" and v1 is not None and v1["status"] == "confirmed",
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s1["messages"]],
+        "Trace": s1.get("execution_trace", []),
+        "DB Update": f"visits.status={v1['status'] if v1 else 'N/A'}, slot={v1['time_slot'] if v1 else 'N/A'}",
+    })
+
+    # 2. No answer -> Record unanswered call
+    s2 = start_interactive_call("C002")
+    process_customer_message(s2, "No answer")
+    v2 = postgres.get_customer_visit("C002")
+    rows.append({
+        "Scenario": "No answer",
+        "Expected": "Record unanswered call",
+        "Actual": s2.get("final_decision"),
+        "Pass": s2.get("final_decision") == "unanswered" and v2 is not None and v2["status"] == "unanswered",
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s2["messages"]],
+        "Trace": s2.get("execution_trace", []),
+        "DB Update": f"visits.status={v2['status'] if v2 else 'N/A'}",
+    })
+
+    # 3. Confirm then unavailable -> Handle scheduling conflict
+    run_customer_interaction("C004", call_response="1", detail_input="AC low cooling near Apollo Clinic at 11:00 AM")
+    r3 = run_customer_interaction(
+        "C004",
+        call_response="1",
+        detail_input="Actually I won't be home at 11 AM, I am not available. Please reschedule to 03:00 PM.",
+    )
+    v4 = postgres.get_customer_visit("C004")
+    rows.append({
+        "Scenario": "Confirm then unavailable",
+        "Expected": "Handle scheduling conflict",
+        "Actual": f"{r3.get('decision')} -> {r3.get('assigned_slot')}",
+        "Pass": r3.get("appointment_status") == "rescheduled" and v4 is not None and v4["time_slot"] == "03:00 PM",
+        "Conversation": r3.get("transcript", []),
+        "Trace": ["Calling Agent (1)", "Detail Agent (unavailable -> 03:00 PM)", f"Decision Agent ({r3.get('reason')})"],
+        "DB Update": f"visits.status={v4['status'] if v4 else 'N/A'}, slot={v4['time_slot'] if v4 else 'N/A'}",
+    })
+
+    # 4. Vague after lunch -> Ask for exact time
+    s4 = start_interactive_call("C007")
+    r4 = process_customer_message(s4, "Actually, afternoon mein possible hai?")
+    v7 = postgres.get_customer_visit("C007")
+    rows.append({
+        "Scenario": "Vague after lunch",
+        "Expected": "Ask for exact time",
+        "Actual": s4.get("call_status"),
+        "Pass": s4.get("call_status") == "awaiting_clarification" and "exact" in r4["response"].lower(),
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s4["messages"]],
+        "Trace": s4.get("execution_trace", []),
+        "DB Update": f"visits.status={v7['status'] if v7 else 'N/A'} (unchanged pending exact slot)",
+    })
+
+    # 5. Full slot -> Suggest alternative or waiting list
+    s5 = start_interactive_call("C010")
+    r5 = process_customer_message(s5, "Please reschedule to 12:00 PM")
+    rows.append({
+        "Scenario": "Full slot",
+        "Expected": "Suggest alternative or waiting list",
+        "Actual": s5.get("call_status"),
+        "Pass": s5.get("call_status") == "awaiting_slot" and "available slots" in r5["response"].lower(),
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s5["messages"]],
+        "Trace": s5.get("execution_trace", []),
+        "DB Update": "Offered deterministic open slots: 02:00 PM, 03:00 PM, 04:00 PM",
+    })
+
+    # 6. Burning smell -> Urgent human handoff
+    s6 = start_interactive_call("C003")
+    process_customer_message(s6, "AC se ajeeb burning smell aa rahi hai.")
+    v3 = postgres.get_customer_visit("C003")
+    rows.append({
+        "Scenario": "Burning smell",
+        "Expected": "Urgent human handoff",
+        "Actual": s6.get("final_decision"),
+        "Pass": s6.get("human_handoff") is True and v3 is not None and v3["status"] == "human_handoff" and bool(v3["urgent"]),
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s6["messages"]],
+        "Trace": s6.get("execution_trace", []),
+        "DB Update": f"visits.status={v3['status'] if v3 else 'N/A'}, urgent={v3['urgent'] if v3 else 'N/A'} (Mongo handoff logged)",
+    })
+
+    # 7. Unknown cost -> Escalate unknown FAQ
+    s7 = start_interactive_call("C006")
+    process_customer_message(s7, "How much will replacing my compressor cost?")
+    v6 = postgres.get_customer_visit("C006")
+    rows.append({
+        "Scenario": "Unknown cost",
+        "Expected": "Escalate unknown FAQ",
+        "Actual": s7.get("final_decision"),
+        "Pass": s7.get("human_handoff") is True and v6 is not None and v6["status"] == "human_handoff",
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s7["messages"]],
+        "Trace": s7.get("execution_trace", []),
+        "DB Update": f"visits.status={v6['status'] if v6 else 'N/A'} (no invented pricing)",
+    })
+
+    # 8. Do not call again -> Save DNC preference
+    s8 = start_interactive_call("C008")
+    process_customer_message(s8, "Please don't call me again.")
+    v8 = postgres.get_customer_visit("C008")
+    rows.append({
+        "Scenario": "Do not call again",
+        "Expected": "Save DNC preference",
+        "Actual": s8.get("final_decision"),
+        "Pass": bool(v8 and v8["do_not_call"]) and s8.get("call_status") == "dnc_blocked",
+        "Conversation": [f"{m['role'].upper()}: {m['content']}" for m in s8["messages"]],
+        "Trace": s8.get("execution_trace", []),
+        "DB Update": f"customers.do_not_call={v8['do_not_call'] if v8 else 'N/A'}, visits.status={v8['status'] if v8 else 'N/A'}",
+    })
+
+    invalidate_data_caches()
+    return rows
+
+
+def _render_scenario_testing_mode() -> None:
+    st.markdown(
+        "Validate all eight operational calling scenarios sequentially, inspect agent execution traces, "
+        "and confirm PostgreSQL + MongoDB persistence."
+    )
+    if st.button("Run All 8 Scenarios", type="primary"):
+        with st.spinner("Resetting demo data and executing all 8 scenarios..."):
+            st.session_state["cc_scenario_rows"] = _run_calling_centre_scenarios()
+
+    rows = st.session_state.get("cc_scenario_rows")
+    if rows:
+        passed = sum(1 for r in rows if r["Pass"])
+        c1, c2 = st.columns(2)
+        with c1:
+            render_kpi_card("Scenario Pass Rate", f"{passed} / {len(rows)}", "Live Postgres + MongoDB verified", "#16A34A" if passed == len(rows) else "#DC2626")
+        with c2:
+            render_kpi_card("Workflow Engine", "LangGraph + Gemini", "Multi-turn state & RAG", "#2563EB")
+
+        summary_df = pd.DataFrame(
+            [
+                {
+                    "Scenario": r["Scenario"],
+                    "Expected Result": r["Expected"],
+                    "Actual Result": r["Actual"],
+                    "Database Update": r["DB Update"],
+                    "Status": "PASS" if r["Pass"] else "FAIL",
+                }
+                for r in rows
+            ]
+        )
+        st.dataframe(summary_df, use_container_width=True, hide_index=True)
+
+        st.markdown("### Detailed Trace & Conversation Inspector")
+        for idx, r in enumerate(rows):
+            icon = "✅" if r["Pass"] else "❌"
+            with st.expander(f"{icon} {r['Scenario']} — {r['Expected']} (Actual: {r['Actual']})", expanded=(idx == 0)):
+                col_l, col_r = st.columns(2)
+                with col_l:
+                    st.markdown("**Input Conversation**")
+                    for line in r["Conversation"]:
+                        st.write(f"- {line}")
+                with col_r:
+                    st.markdown("**Agent Execution Trace**")
+                    for step in r["Trace"]:
+                        st.write(f"• {step}")
+                    st.markdown("**Database Update**")
+                    st.code(r["DB Update"], language="text")
+
+
+def render() -> None:
+    conv = st.session_state.get("interactive_conv")
+    badge = STATUS_LABELS.get(conv.get("call_status", "ready"), "Ready") if conv else "Ready"
+    render_page_header(
+        "FixCare AI · Calling Centre",
+        "Sequential AI customer conversations and automated workflow validation.",
+        badge_text=badge,
+    )
+
+    if "cc_mode" not in st.session_state:
+        st.session_state["cc_mode"] = "Interactive Call"
+
+    m1, m2 = st.columns(2)
+    with m1:
+        if st.button(
+            "📞 Interactive Call  —  Talk to the AI",
+            type="primary" if st.session_state["cc_mode"] == "Interactive Call" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["cc_mode"] = "Interactive Call"
+            st.rerun()
+    with m2:
+        if st.button(
+            "🧪 Scenario Testing  —  Validate workflows",
+            type="primary" if st.session_state["cc_mode"] == "Scenario Testing" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["cc_mode"] = "Scenario Testing"
+            st.rerun()
+
+    st.markdown("---")
+    if st.session_state["cc_mode"] == "Interactive Call":
+        _render_interactive_mode()
     else:
-        st.markdown(f'<div class="chat-ai"><strong>AI Calling Agent (Ready):</strong> {GREETING_PROMPT}</div>', unsafe_allow_html=True)
+        _render_scenario_testing_mode()

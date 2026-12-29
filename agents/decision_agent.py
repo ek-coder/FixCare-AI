@@ -173,19 +173,68 @@ def run_decision_agent(state: AgentState) -> Dict[str, Any]:
             "next_step": "record_outcome",
         }
 
-    # 6. Confirm or Reschedule to target_slot using deterministic technician availability
+    # 6. Rule 2: Rescheduling requires a new time (keep existing slot -> retain booking, not rescheduled)
+    preferred_time = extracted.get("preferred_time")
+    unavailable = bool(extracted.get("unavailable_for_slot"))
+    keep_existing = bool(extracted.get("keep_existing_slot"))
+
+    if current_status == "rescheduling":
+        if keep_existing or (preferred_time == booked_slot and not unavailable):
+            res_commit = postgres.commit_schedule_assignment(
+                customer_id=customer_id,
+                visit_id=visit_id,
+                target_slot=booked_slot,
+                appliance=appliance,
+                reported_issue=problem,
+                desired_status="confirmed",
+                decision_reason=f"Retained existing {booked_slot} booking per customer request (no new slot selected)",
+                booked_slot=booked_slot,
+            )
+            tech = res_commit["technician"]
+            reason = res_commit.get("reason") or f"Retained existing {booked_slot} booking"
+            transcript.append(f"AI Decision Agent: {reason}")
+            return {
+                "appointment_status": "confirmed",
+                "decision": "retained_existing_slot",
+                "reason": reason,
+                "human_handoff": False,
+                "assigned_technician_id": tech["technician_id"] if tech else None,
+                "assigned_technician_name": tech["name"] if tech else None,
+                "assigned_slot": booked_slot,
+                "transcript": transcript,
+                "next_step": "record_outcome",
+            }
+        if (not preferred_time or preferred_time == "Unclear") and not unavailable:
+            reason = f"Rescheduling requires a new time slot; retaining {booked_slot} pending slot selection"
+            transcript.append(f"AI Decision Agent: {reason}")
+            return {
+                "appointment_status": visit_info.get("status", "booked"),
+                "decision": "clarification_needed",
+                "reason": reason,
+                "human_handoff": False,
+                "needs_clarification": True,
+                "available_alternatives": postgres.get_available_slots(),
+                "transcript": transcript,
+                "next_step": "record_outcome",
+            }
+
+    # 7. Confirm or Reschedule to target_slot using deterministic atomic availability transaction (Rule 3)
     target_slot = preferred_time if (preferred_time and preferred_time != "Unclear") else booked_slot
-    is_reschedule = (current_status == "rescheduling") or (target_slot != booked_slot) or unavailable
+    is_reschedule = (target_slot != booked_slot) or unavailable
     desired_status = "rescheduled" if is_reschedule else "confirmed"
 
-    tech = postgres.find_available_technician_for_slot(
-        time_slot=target_slot,
+    commit_res = postgres.commit_schedule_assignment(
+        customer_id=customer_id,
+        visit_id=visit_id,
+        target_slot=target_slot,
         appliance=appliance,
-        exclude_customer_id=customer_id,
+        reported_issue=problem,
+        desired_status=desired_status,
+        decision_reason="",
+        booked_slot=booked_slot,
     )
 
-    if tech is None:
-        # Requested slot is full across all technicians -> offer deterministic alternatives
+    if not commit_res["assigned"]:
         alternatives: List[str] = [s for s in postgres.get_available_slots() if s != target_slot]
         if current_status == "confirming" and unavailable:
             postgres.release_customer_slots(customer_id)
@@ -209,48 +258,9 @@ def run_decision_agent(state: AgentState) -> Dict[str, Any]:
             "next_step": "record_outcome",
         }
 
-    # Check if moving away from an earlier slot frees it up for waiting list
-    old_freed = []
-    if target_slot != booked_slot:
-        old_freed = postgres.release_customer_slots(customer_id)
-
-    reason = (
-        f"Rescheduled to {target_slot} with {tech['name']} ({tech['technician_id']})"
-        if is_reschedule
-        else f"Customer available; confirmed {target_slot} with {tech['name']} ({tech['technician_id']})"
-    )
-
-    assigned = postgres.assign_schedule_slot(
-        technician_id=tech["technician_id"],
-        time_slot=target_slot,
-        appliance=appliance,
-        booking_status=desired_status,
-        decision_reason=reason,
-        customer_id=customer_id,
-    )
-
-    if not assigned:
-        alternatives = [s for s in postgres.get_available_slots() if s != target_slot]
-        reason = f"Slot {target_slot} lock conflict prevented double booking; alternatives: {', '.join(alternatives)}"
-        transcript.append(f"AI Decision Agent: {reason}")
-        return {
-            "appointment_status": "rescheduled",
-            "decision": "slot_full_alternatives_offered",
-            "reason": reason,
-            "human_handoff": False,
-            "available_alternatives": alternatives,
-            "transcript": transcript,
-            "next_step": "record_outcome",
-        }
-
-    postgres.update_visit_status(
-        visit_id,
-        status=desired_status,
-        time_slot=target_slot,
-        appliance=appliance,
-        reported_issue=problem,
-        notes=reason,
-    )
+    tech = commit_res["technician"]
+    reason = commit_res["reason"]
+    old_freed = commit_res["freed_slots"]
 
     allocated_wait = None
     if old_freed:
