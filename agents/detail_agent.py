@@ -447,7 +447,9 @@ def _llm_extract(
 ) -> tuple[Optional[ExtractedRepairDetails], str, Optional[str]]:
     """Use Google Gemini via LangChain structured output when GOOGLE_API_KEY is configured."""
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    model_name = (os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite") or "gemini-3.1-flash-lite").strip()
+    if model_name in ("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"):
+        model_name = "gemini-3.1-flash-lite"
     if not api_key or os.getenv("DISABLE_GEMINI_NLU", "").lower() == "true":
         return None, "local-nlu-fallback", None
     try:

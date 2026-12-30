@@ -8,24 +8,32 @@ from typing import Any, Dict, Optional
 from voice.audio_utils import cleanup_temp_audio, detect_mime_type, detect_speech_language, prepare_audio_temp_file
 
 _GENAI_CLIENT_CACHE: Dict[str, Any] = {}
+_LAST_WORKING_STT_MODEL: Optional[str] = None
 
 
 def _get_genai_client(api_key: str):
     if api_key not in _GENAI_CLIENT_CACHE:
         from google import genai
+        from google.genai import types
 
-        _GENAI_CLIENT_CACHE[api_key] = genai.Client(api_key=api_key)
+        _GENAI_CLIENT_CACHE[api_key] = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=8000),
+        )
     return _GENAI_CLIENT_CACHE[api_key]
 
 
 def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any]:
+    global _LAST_WORKING_STT_MODEL
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
     primary_model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+    if primary_model in ("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"):
+        primary_model = "gemini-3.1-flash-lite"
     if not api_key:
         return {"ok": False, "text": "", "language": "English", "engine": "none", "error": "GOOGLE_API_KEY not configured"}
 
     candidate_models = []
-    for m in (primary_model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+    for m in (_LAST_WORKING_STT_MODEL, primary_model, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
         if m and m not in candidate_models:
             candidate_models.append(m)
 
@@ -46,6 +54,7 @@ def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any
                     types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
                     prompt,
                 ],
+                config=types.GenerateContentConfig(temperature=0),
             )
             transcript_text = (getattr(response, "text", None) or "").strip().strip('"').strip("'")
             if not transcript_text:
@@ -56,6 +65,7 @@ def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any
                     "engine": f"{model_name}-stt",
                     "error": "Could not hear clear speech in the recording. Please try speaking again or use Text Mode.",
                 }
+            _LAST_WORKING_STT_MODEL = model_name
             lang_code = detect_speech_language(transcript_text)
             lang_label = "Hindi" if lang_code == "hi" else "English"
             return {
@@ -68,7 +78,7 @@ def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any
         except Exception as exc:
             last_err = str(exc)
             lower_err = last_err.lower()
-            if any(k in lower_err for k in ("503", "unavailable", "429", "resource_exhausted", "404", "not found")):
+            if any(k in lower_err for k in ("503", "504", "unavailable", "deadline", "timeout", "429", "resource_exhausted", "404", "not found")):
                 continue
             break
 

@@ -28,15 +28,20 @@ def translate_to_hindi_speech(text: str) -> str:
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
     try:
         from google import genai
+        from google.genai import types
 
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=6000))
         prompt = (
             "Translate this FixCare customer service agent reply into warm, polite, natural conversational Hindi "
             "(Devanagari script). Keep customer names, time slots (like 10:00 AM), and rupee prices exact. "
             "Return ONLY the translated Hindi sentence(s).\n\n"
             f"{text}"
         )
-        for candidate in (model_name, "gemini-2.5-flash-lite", "gemini-2.5-flash"):
+        candidates = []
+        for c in (model_name, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+            if c and c not in candidates:
+                candidates.append(c)
+        for candidate in candidates:
             try:
                 res = client.models.generate_content(model=candidate, contents=prompt)
                 out = (getattr(res, "text", None) or "").strip()
