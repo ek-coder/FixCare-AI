@@ -2,6 +2,8 @@
 
 FixCare AI is a production-styled multi-agent voice and scheduling operations platform for home appliance repair dispatch. It contacts customers before scheduled service visits, understands natural spoken or typed responses in **Hindi, Hinglish, and English**, extracts structured repair details, answers company policy and inspection-fee questions via Retrieval-Augmented Generation (RAG), and builds a conflict-free technician timetable for the next business day.
 
+**Live Application**: https://fixcare-ai.streamlit.app/
+
 ---
 
 ## 1. Business Use Case & Why FixCare AI Exists
@@ -249,7 +251,9 @@ streamlit run app.py
 
 ---
 
-## 8. Deploy on Streamlit Community Cloud
+## 8. Live Deployment (Streamlit Community Cloud)
+
+- **Deployed App**: https://fixcare-ai.streamlit.app/
 
 1. **Provision Hosted Databases (Free Tier)**:
    - **PostgreSQL**: Create a free database on **Neon** (`neon.tech`) or **Supabase** and copy its `postgresql://...` URI.
