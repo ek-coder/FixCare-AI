@@ -31,12 +31,12 @@ class ExtractedRepairDetails(BaseModel):
 
 
 APPLIANCE_SYNONYMS = {
-    "Refrigerator": ["refrigerator", "fridge", "freezer", "frij"],
-    "Washing Machine": ["washing machine", "washer", "kapde dhone", "wash machine"],
-    "Air Conditioner": ["air conditioner", "ac", "a.c.", "split ac", "window ac"],
-    "Microwave": ["microwave", "oven"],
-    "Television": ["television", "tv", "led tv", "smart tv"],
-    "Dishwasher": ["dishwasher", "bartan dhone"],
+    "Refrigerator": ["refrigerator", "fridge", "freezer", "frij", "फ्रिज", "रेफ्रिजरेटर"],
+    "Washing Machine": ["washing machine", "washer", "kapde dhone", "wash machine", "वाशिंग मशीन", "वॉशिंग मशीन"],
+    "Air Conditioner": ["air conditioner", "ac", "a.c.", "split ac", "window ac", "एसी", "ए.सी."],
+    "Microwave": ["microwave", "oven", "माइक्रोवेव", "ओवन"],
+    "Television": ["television", "tv", "led tv", "smart tv", "टीवी", "टेलीविजन"],
+    "Dishwasher": ["dishwasher", "bartan dhone", "डिशवॉशर"],
 }
 
 URGENT_KEYWORDS = (
@@ -59,6 +59,13 @@ URGENT_KEYWORDS = (
     "fire hazard",
     "aag lag",
     "aag nikal",
+    "जलने",
+    "बदबू",
+    "धुआं",
+    "चिंगारी",
+    "स्पार्क",
+    "शॉर्ट सर्किट",
+    "आग",
 )
 
 AMBIGUOUS_TIME_PHRASES = (
@@ -78,6 +85,10 @@ AMBIGUOUS_TIME_PHRASES = (
     "pata nahi",
     "afternoon mein possible",
     "dopahar mein possible",
+    "दोपहर",
+    "शाम को कभी",
+    "कभी भी",
+    "शायद",
 )
 
 UNAVAILABLE_PHRASES = (
@@ -97,6 +108,11 @@ UNAVAILABLE_PHRASES = (
     "cant make it",
     "reschedule",
     "actually i am busy",
+    "घर पर नहीं",
+    "घर पे नहीं",
+    "रीशेड्यूल",
+    "नहीं रहूंगा",
+    "नहीं रहूंगी",
 )
 
 KEEP_EXISTING_PHRASES = (
@@ -110,6 +126,8 @@ KEEP_EXISTING_PHRASES = (
     "rehne do wahi time",
     "wahi time rakho",
     "purana time hi",
+    "वही टाइम",
+    "पुराना टाइम",
 )
 
 HINDI_MARKERS = (
@@ -155,10 +173,17 @@ QUESTION_MARKERS = (
     "price",
     "warranty",
     "kitna",
+    "कितना",
+    "चार्ज",
+    "फीस",
+    "क्या",
+    "कब",
 )
 
 
 def _detect_language(text: str) -> Literal["Hindi", "English", "Hinglish"]:
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        return "Hindi"
     lower = text.lower()
     hindi_hits = sum(1 for m in HINDI_MARKERS if m in lower)
     english_hits = sum(
@@ -179,9 +204,9 @@ def _normalize_hour_to_slot(hour: int, meridiem: Optional[str], context: str) ->
         mer = meridiem.upper()
     else:
         ctx = context.lower()
-        if any(w in ctx for w in ("subah", "morning")):
+        if any(w in ctx for w in ("subah", "morning", "सुबह")):
             mer = "AM"
-        elif any(w in ctx for w in ("dopahar", "shaam", "evening", "afternoon", "pm")):
+        elif any(w in ctx for w in ("dopahar", "shaam", "evening", "afternoon", "pm", "दोपहर", "शाम")):
             mer = "PM"
         else:
             mer = "AM" if 9 <= hour <= 11 else "PM"
@@ -192,7 +217,7 @@ def _extract_time(text: str) -> tuple[Optional[str], bool]:
     """Extract explicit time slot or flag ambiguity without ever guessing."""
     lower = text.lower()
 
-    matches = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)\b", lower)
+    matches = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|बजे)\b", lower)
     if matches:
         hour_str, _, marker = matches[-1]
         hour = int(hour_str)
@@ -217,7 +242,10 @@ def _extract_time(text: str) -> tuple[Optional[str], bool]:
 def _extract_appliance(text: str, default_appliance: Optional[str]) -> Optional[str]:
     lower = text.lower()
     for canonical, aliases in APPLIANCE_SYNONYMS.items():
-        if any(re.search(rf"\b{re.escape(alias)}\b", lower) for alias in aliases):
+        if any(
+            (alias in lower if any("\u0900" <= ch <= "\u097f" for ch in alias) else bool(re.search(rf"\b{re.escape(alias)}\b", lower)))
+            for alias in aliases
+        ):
             return canonical
     return default_appliance
 
@@ -226,19 +254,26 @@ def _extract_problem(text: str, default_problem: Optional[str]) -> Optional[str]
     lower = text.lower()
     if any(k in lower for k in URGENT_KEYWORDS):
         return "Burning smell / electrical hazard reported"
-    if "thanda nahi" in lower or "cooling nahi" in lower or "not cooling" in lower or "low cooling" in lower:
+    if (
+        "thanda nahi" in lower
+        or "cooling nahi" in lower
+        or "not cooling" in lower
+        or "low cooling" in lower
+        or "ठंडा नहीं" in lower
+        or "कूलिंग नहीं" in lower
+    ):
         return "Not cooling"
-    if "leak" in lower or "paani" in lower or "dripping" in lower:
+    if "leak" in lower or "paani" in lower or "dripping" in lower or "पानी" in lower or "लीक" in lower:
         return "Water leaking"
-    if "spin" in lower:
+    if "spin" in lower or "स्पिन" in lower:
         return "Spin cycle issue"
-    if "drain" in lower:
+    if "drain" in lower or "ड्रेन" in lower:
         return "Drainage blockage"
-    if "noise" in lower or "awaz" in lower:
+    if "noise" in lower or "awaz" in lower or "आवाज" in lower or "आवाज़" in lower:
         return "Abnormal noise"
-    if "heat" in lower or "garam nahi" in lower or "turntable" in lower:
+    if "heat" in lower or "garam nahi" in lower or "turntable" in lower or "गर्म नहीं" in lower:
         return "Not heating / turntable issue"
-    if "display" in lower or "picture" in lower or "screen" in lower:
+    if "display" in lower or "picture" in lower or "screen" in lower or "स्क्रीन" in lower:
         return "No display"
     return default_problem
 

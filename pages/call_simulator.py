@@ -1,10 +1,11 @@
-"""Page 2: FixCare AI · Calling Centre (Interactive Call + Scenario Testing)."""
+"""Page 2: FixCare AI · Voice & Calling Centre (Voice Mode, Text Mode, and Scenario Testing)."""
 
 from __future__ import annotations
 
+import base64
 import html
 import json
-from typing import Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -19,10 +20,11 @@ from graph.workflow import (
 )
 from ui_cache import cached_customers_with_visits, invalidate_data_caches
 from ui_styles import render_kpi_card, render_page_header, status_badge
+from voice import compute_audio_hash, detect_speech_language, synthesize_speech, transcribe_audio
 
 STATUS_LABELS = {
     "ready": "Ready",
-    "connected": "Connected",
+    "connected": "Listening",
     "awaiting_details": "Collecting Details",
     "awaiting_clarification": "Awaiting Exact Time",
     "awaiting_slot": "Choosing Alternative Slot",
@@ -36,19 +38,79 @@ STATUS_LABELS = {
 TERMINAL_STATUSES = ("completed", "human_handoff", "dnc_blocked", "unanswered")
 
 
-def _send_interactive_turn(text: str) -> None:
+def _reset_voice_session_state() -> None:
+    for key in (
+        "interactive_conv",
+        "voice_tts_turn_idx",
+        "voice_tts_payload",
+        "voice_should_autoplay",
+        "last_processed_audio_hash",
+        "last_customer_speech_lang",
+        "voice_stt_error",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _send_interactive_turn(text: str, speech_lang: Optional[str] = None) -> None:
     conv = st.session_state.get("interactive_conv")
     if not conv or not text.strip():
         return
+    if speech_lang:
+        st.session_state["last_customer_speech_lang"] = speech_lang
+    else:
+        st.session_state["last_customer_speech_lang"] = detect_speech_language(text)
     process_customer_message(conv, text.strip())
+    st.session_state["voice_should_autoplay"] = True
+    st.session_state["voice_stt_error"] = None
     invalidate_data_caches()
+
+
+def _get_latest_turn_messages(conv: Dict[str, Any]) -> tuple[Dict[str, str], Optional[Dict[str, str]]]:
+    msgs = conv.get("messages") or []
+    latest_ai = next((m for m in reversed(msgs) if m.get("role") != "customer"), {"agent": "CALLING AGENT", "content": ""})
+    latest_cust = next((m for m in reversed(msgs) if m.get("role") == "customer"), None)
+    return latest_ai, latest_cust
+
+
+def _resolve_tts_preference(conv: Dict[str, Any]) -> tuple[Optional[str], bool]:
+    pref = st.session_state.get("voice_lang_pref", "Auto (Match Customer)")
+    if pref == "Hindi (हिन्दी)":
+        return "hi", True
+    if pref == "Indian English":
+        return "en", False
+    # Auto: speak Hindi voice if customer's latest turn was Devanagari Hindi
+    _, latest_cust = _get_latest_turn_messages(conv)
+    cust_text = (latest_cust or {}).get("content", "")
+    if cust_text and (
+        st.session_state.get("last_customer_speech_lang") == "hi" or detect_speech_language(cust_text) == "hi"
+    ):
+        return "hi", True
+    return "en", False
+
+
+def _ensure_tts_for_latest_ai(conv: Dict[str, Any], latest_ai: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Generate TTS audio once per AI turn index so reruns don't re-hit edge-tts."""
+    msgs = conv.get("messages") or []
+    ai_idx = len(msgs)
+    lang_choice, localize_hi = _resolve_tts_preference(conv)
+    cache_key = (conv.get("customer_id"), ai_idx, lang_choice)
+    if st.session_state.get("voice_tts_turn_idx") == cache_key:
+        return st.session_state.get("voice_tts_payload")
+
+    ai_text = latest_ai.get("content", "").strip()
+    if not ai_text:
+        return None
+    tts_res = synthesize_speech(ai_text, preferred_lang=lang_choice, localize_hindi=localize_hi)
+    st.session_state["voice_tts_turn_idx"] = cache_key
+    st.session_state["voice_tts_payload"] = tts_res
+    return tts_res
 
 
 def _render_interactive_mode() -> None:
     customers = cached_customers_with_visits()
     cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} · {c['time_slot']})": c for c in customers}
 
-    top_l, top_m, top_r = st.columns([2.8, 1.0, 0.9])
+    top_l, top_c1, top_c2, top_c3, top_c4 = st.columns([2.4, 0.95, 0.85, 0.8, 0.7])
     with top_l:
         selected_label = st.selectbox("Select Customer", list(cust_map.keys()), key="cc_cust_select")
     cust = cust_map[selected_label]
@@ -58,20 +120,74 @@ def _render_interactive_mode() -> None:
     call_status = conv.get("call_status", "ready") if is_same_cust else "ready"
     is_active = is_same_cust and call_status not in TERMINAL_STATUSES
 
-    with top_m:
+    if "voice_muted" not in st.session_state:
+        st.session_state["voice_muted"] = False
+
+    with top_c1:
         st.write("")
-        btn_label = "🔄 Restart Call" if is_same_cust else "📞 Start Call"
+        btn_label = "🔄 Restart" if is_same_cust else "📞 Start Call"
         if st.button(btn_label, type="primary", use_container_width=True):
+            _reset_voice_session_state()
             st.session_state["interactive_conv"] = start_interactive_call(cust["customer_id"])
+            st.session_state["voice_should_autoplay"] = True
             st.rerun()
 
-    with top_r:
+    with top_c2:
+        st.write("")
+        mute_label = "🔇 Muted" if st.session_state["voice_muted"] else "🔊 Speaker"
+        if st.button(mute_label, type="secondary", use_container_width=True):
+            st.session_state["voice_muted"] = not st.session_state["voice_muted"]
+            st.session_state["voice_should_autoplay"] = False
+            st.rerun()
+
+    with top_c3:
         st.write("")
         if is_active:
-            if st.button("📴 Cut Call", type="secondary", use_container_width=True):
+            if st.button("📴 End Call", type="secondary", use_container_width=True):
                 end_interactive_call(conv)
+                st.session_state["voice_should_autoplay"] = True
                 invalidate_data_caches()
                 st.rerun()
+        else:
+            st.button("📴 End Call", type="secondary", use_container_width=True, disabled=True)
+
+    with top_c4:
+        st.write("")
+        if st.button("🗑️ Reset", type="secondary", use_container_width=True, disabled=not is_same_cust):
+            _reset_voice_session_state()
+            st.rerun()
+
+    # Channel selector bar (Voice Mode vs Text Mode)
+    if "cc_channel_mode" not in st.session_state:
+        st.session_state["cc_channel_mode"] = "Voice Mode"
+    ch_col1, ch_col2, ch_col3 = st.columns([0.9, 0.9, 1.4])
+    with ch_col1:
+        if st.button(
+            "🎙️ Voice Mode",
+            key="btn_ch_voice",
+            type="primary" if st.session_state["cc_channel_mode"] == "Voice Mode" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["cc_channel_mode"] = "Voice Mode"
+            st.rerun()
+    with ch_col2:
+        if st.button(
+            "💬 Text Mode",
+            key="btn_ch_text",
+            type="primary" if st.session_state["cc_channel_mode"] == "Text Mode" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["cc_channel_mode"] = "Text Mode"
+            st.rerun()
+    is_voice_mode = st.session_state["cc_channel_mode"] == "Voice Mode"
+    with ch_col3:
+        if is_voice_mode:
+            st.selectbox(
+                "AI Voice Language",
+                ["Auto (Match Customer)", "Indian English", "Hindi (हिन्दी)"],
+                key="voice_lang_pref",
+                label_visibility="collapsed",
+            )
 
     # Customer Details Banner
     st.markdown(
@@ -82,10 +198,10 @@ def _render_interactive_mode() -> None:
                     Customer Details
                 </div>
                 <div style="font-size:1.08rem;font-weight:800;color:#0F172A;margin-top:2px;">
-                    {cust['name']}
+                    {html.escape(cust['name'])}
                 </div>
                 <div style="font-size:0.86rem;color:#475569;margin-top:2px;">
-                    {cust['customer_id']} · {cust['appliance']} · {cust['time_slot']} · Landmark: <strong>{cust['landmark']}</strong>
+                    {cust['customer_id']} · {html.escape(cust['appliance'])} · {cust['time_slot']} · Landmark: <strong>{html.escape(cust['landmark'])}</strong>
                 </div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;">
@@ -97,38 +213,110 @@ def _render_interactive_mode() -> None:
     )
 
     if not is_same_cust:
-        st.info("Click **Start Call** above to connect the AI Calling Agent with this customer and start a natural conversation.")
+        st.info(
+            "Click **📞 Start Call** above to connect the AI Calling Agent. "
+            "In **Voice Mode**, speak naturally in Hindi, Hinglish, or English and hear the AI reply out loud."
+        )
         return
 
     conv = st.session_state["interactive_conv"]
     call_status = conv.get("call_status", "connected")
     is_terminal = call_status in TERMINAL_STATUSES
+    latest_ai, latest_cust = _get_latest_turn_messages(conv)
+    active_agent = latest_ai.get("agent", "CALLING AGENT")
+
+    # Voice Centre Hero Card (Live Speaking Agent + AI SAYS / CUSTOMER SAYS + Speaker Playback)
+    tts_res: Optional[Dict[str, Any]] = None
+    if is_voice_mode:
+        tts_res = _ensure_tts_for_latest_ai(conv, latest_ai)
+
+    ai_display_text = (
+        (tts_res or {}).get("spoken_text") or latest_ai.get("content", "")
+        if is_voice_mode and tts_res and tts_res.get("spoken_text")
+        else latest_ai.get("content", "")
+    )
+    cust_display_text = (latest_cust or {}).get("content") or "Waiting for customer response..."
+
+    st.markdown(
+        f"""
+        <div style="background:linear-gradient(135deg,#0B132B 0%,#162447 100%);border:1px solid rgba(148,163,184,0.22);border-radius:16px;padding:1.15rem 1.35rem;margin-bottom:1rem;color:#F8FAFC;box-shadow:0 10px 26px rgba(15,23,42,0.14);">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:0.85rem;">
+                <div>
+                    <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#93C5FD;">
+                        FixCare AI Voice Centre · {html.escape(active_agent)}
+                    </div>
+                    <div style="font-size:1.15rem;font-weight:800;color:#FFFFFF;margin-top:2px;">
+                        Speaking with {html.escape(cust['name'])}
+                    </div>
+                </div>
+                <span style="background:rgba(37,99,235,0.28);border:1px solid #60A5FA;color:#DBEAFE;padding:0.32rem 0.85rem;border-radius:999px;font-size:0.78rem;font-weight:700;">
+                    {html.escape(STATUS_LABELS.get(call_status, call_status))}
+                </span>
+            </div>
+            <div style="background:rgba(255,255,255,0.08);border-left:4px solid #60A5FA;border-radius:10px;padding:0.75rem 0.95rem;margin-bottom:0.65rem;">
+                <div style="font-size:0.68rem;font-weight:800;letter-spacing:0.08em;color:#93C5FD;margin-bottom:3px;">AI SAYS</div>
+                <div style="font-size:0.93rem;color:#F8FAFC;line-height:1.45;">&ldquo;{html.escape(ai_display_text)}&rdquo;</div>
+            </div>
+            <div style="background:rgba(255,255,255,0.04);border-left:4px solid #22C55E;border-radius:10px;padding:0.7rem 0.95rem;">
+                <div style="font-size:0.68rem;font-weight:800;letter-spacing:0.08em;color:#86EFAC;margin-bottom:3px;">CUSTOMER SAYS</div>
+                <div style="font-size:0.9rem;color:#E2E8F0;line-height:1.45;">&ldquo;{html.escape(cust_display_text)}&rdquo;</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if is_voice_mode:
+        if tts_res and tts_res.get("ok") and tts_res.get("audio_bytes"):
+            should_autoplay = bool(st.session_state.get("voice_should_autoplay")) and not st.session_state["voice_muted"]
+            b64_audio = base64.b64encode(tts_res["audio_bytes"]).decode("ascii")
+            autoplay_attr = " autoplay" if should_autoplay else ""
+            st.markdown(
+                f'<audio controls{autoplay_attr} style="width:100%;height:38px;margin-bottom:0.3rem;" '
+                f'src="data:{tts_res["format"]};base64,{b64_audio}"></audio>',
+                unsafe_allow_html=True,
+            )
+            st.session_state["voice_should_autoplay"] = False
+            st.caption(
+                f"🔊 AI Voice: `{tts_res.get('voice')}` · "
+                f"{'Speaker muted (unmute above to auto-play)' if st.session_state['voice_muted'] else 'Ready'}"
+            )
+        elif tts_res and tts_res.get("error"):
+            st.caption(f"Voice audio unavailable ({tts_res['error']}). Showing text transcript below.")
 
     left, right = st.columns([1.35, 1.0])
 
     with left:
-        st.markdown('<div class="ops-panel-title">Call Conversation</div>', unsafe_allow_html=True)
-        bubbles = []
-        for msg in conv.get("messages", []):
-            if msg["role"] == "customer":
-                bubbles.append(
-                    f'<div class="chat-cust">'
-                    f'<div style="font-size:0.7rem;font-weight:800;color:#475569;letter-spacing:0.05em;margin-bottom:3px;">CUSTOMER</div>'
-                    f'{html.escape(msg["content"])}'
-                    f"</div>"
-                )
-            else:
-                agent_tag = html.escape(msg.get("agent", "AI AGENT"))
-                bubbles.append(
-                    f'<div class="chat-ai">'
-                    f'<div style="font-size:0.7rem;font-weight:800;color:#1D4ED8;letter-spacing:0.05em;margin-bottom:3px;">FIXCARE AI · {agent_tag}</div>'
-                    f'{html.escape(msg["content"]).replace(chr(10), "<br>")}'
-                    f"</div>"
-                )
-        st.markdown(f'<div class="chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
-
         if not is_terminal:
-            st.write("")
+            if is_voice_mode:
+                st.markdown('<div class="ops-panel-title">🎙️ Speak to FixCare AI</div>', unsafe_allow_html=True)
+                turn_idx = len(conv.get("messages", []))
+                mic_audio = st.audio_input(
+                    "Record your voice reply (Hindi, Hinglish, or English)",
+                    key=f"mic_{cust['customer_id']}_{turn_idx}",
+                )
+                if mic_audio is not None:
+                    audio_bytes = mic_audio.getvalue()
+                    audio_hash = compute_audio_hash(audio_bytes)
+                    if audio_hash != st.session_state.get("last_processed_audio_hash"):
+                        st.session_state["last_processed_audio_hash"] = audio_hash
+                        with st.spinner("Transcribing customer speech & running FixCare AI agents..."):
+                            stt_res = transcribe_audio(audio_bytes, filename=getattr(mic_audio, "name", "mic.wav"))
+                        if stt_res.get("ok") and stt_res.get("text"):
+                            speech_lang = "hi" if stt_res.get("language") == "Hindi" else "en"
+                            conv["execution_trace"].append(
+                                f"Voice STT ({stt_res.get('engine')}): \"{stt_res['text']}\""
+                            )
+                            _send_interactive_turn(stt_res["text"], speech_lang=speech_lang)
+                            st.rerun()
+                        else:
+                            st.session_state["voice_stt_error"] = stt_res.get("error") or "Could not transcribe audio."
+
+                if st.session_state.get("voice_stt_error"):
+                    st.warning(st.session_state["voice_stt_error"])
+
+            input_label = "Or type a reply if microphone isn't available:" if is_voice_mode else "**Customer Text Response:**"
+            st.markdown(input_label)
             placeholder_text = (
                 "Ask another question, change anything, or say 'No thanks, bye' to end the call..."
                 if call_status == "wrap_up"
@@ -150,8 +338,28 @@ def _render_interactive_mode() -> None:
         else:
             st.success(
                 f"Call session finished ({STATUS_LABELS.get(call_status, call_status)}). "
-                "Click **Restart Call** or select another customer."
+                "Click **🔄 Restart** or select another customer."
             )
+
+        st.markdown('<div class="ops-panel-title" style="margin-top:0.75rem;">Live Call Transcript</div>', unsafe_allow_html=True)
+        bubbles = []
+        for msg in conv.get("messages", []):
+            if msg["role"] == "customer":
+                bubbles.append(
+                    f'<div class="chat-cust">'
+                    f'<div style="font-size:0.7rem;font-weight:800;color:#475569;letter-spacing:0.05em;margin-bottom:3px;">CUSTOMER</div>'
+                    f'{html.escape(msg["content"])}'
+                    f"</div>"
+                )
+            else:
+                agent_tag = html.escape(msg.get("agent", "AI AGENT"))
+                bubbles.append(
+                    f'<div class="chat-ai">'
+                    f'<div style="font-size:0.7rem;font-weight:800;color:#1D4ED8;letter-spacing:0.05em;margin-bottom:3px;">FIXCARE AI · {agent_tag}</div>'
+                    f'{html.escape(msg["content"]).replace(chr(10), "<br>")}'
+                    f"</div>"
+                )
+        st.markdown(f'<div class="chat-wrap">{"".join(bubbles)}</div>', unsafe_allow_html=True)
 
     with right:
         st.markdown('<div class="ops-panel-title">Live Conversation State</div>', unsafe_allow_html=True)
@@ -161,9 +369,10 @@ def _render_interactive_mode() -> None:
             <div class="ops-panel">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
                     <strong>Status: <code>{STATUS_LABELS.get(call_status, call_status)}</code></strong>
-                    <span style="font-size:0.8rem;color:#475569;">Intent: <code>{conv.get('intent') or 'pending'}</code></span>
+                    <span style="font-size:0.8rem;color:#475569;">Agent: <code>{html.escape(active_agent)}</code></span>
                 </div>
                 <div style="font-size:0.86rem;color:#334155;line-height:1.55;">
+                    <strong>Intent:</strong> <code>{conv.get('intent') or 'pending'}</code><br>
                     <strong>Appliance:</strong> {details.get('appliance') or '—'}<br>
                     <strong>Problem:</strong> {details.get('problem') or '—'}<br>
                     <strong>Landmark:</strong> {details.get('landmark') or '—'}<br>
@@ -176,7 +385,7 @@ def _render_interactive_mode() -> None:
             unsafe_allow_html=True,
         )
 
-        st.markdown("**Agent Execution Trace**")
+        st.markdown("**Agent Activity & Execution Trace**")
         for step in conv.get("execution_trace", []):
             st.caption(f"• {step}")
 
@@ -571,8 +780,8 @@ def render() -> None:
     conv = st.session_state.get("interactive_conv")
     badge = STATUS_LABELS.get(conv.get("call_status", "ready"), "Ready") if conv else "Ready"
     render_page_header(
-        "FixCare AI · Calling Centre",
-        "Sequential AI customer conversations and automated workflow validation.",
+        "FixCare AI · Voice Centre",
+        "Browser-based Hindi, Hinglish, and English voice & text AI calling centre with automated workflow validation.",
         badge_text=badge,
     )
 

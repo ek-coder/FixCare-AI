@@ -3,8 +3,12 @@ langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-community>=0.3.0
 langchain-google-genai>=2.0.0
+google-genai>=1.0.0
 langgraph>=0.2.0
 langsmith>=0.2.0
+
+# Voice (STT + TTS)
+edge-tts>=6.1.12
 
 # RAG & Vector Store
 faiss-cpu>=1.8.0
@@ -19,7 +23,7 @@ dnspython>=2.6.0
 pydantic>=2.8.0
 
 # Frontend & Utilities
-streamlit>=1.38.0
+streamlit>=1.40.0
 pandas>=2.2.0
 python-dotenv>=1.0.1
 

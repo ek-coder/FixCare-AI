@@ -68,15 +68,20 @@ FixCare-AI/
 │   └── training_examples.jsonl # 10 bilingual JSONL examples
 ├── pages/
 │   ├── overview.py             # Operational KPIs & schedule snapshot
-│   ├── call_simulator.py       # Two-mode AI Calling Centre & Scenario Testing
+│   ├── call_simulator.py       # FixCare AI Voice Centre (Voice, Text & Scenario Testing)
 │   ├── schedule.py             # Technician matrix, SQL & CSV export
 │   ├── waiting_list.py         # Waiting list pool & slot allocation
 │   ├── human_review.py         # Priority human handoff & resolution queue
 │   ├── agent_logs.py           # MongoDB transcripts & LangSmith traces
 │   └── test_results.py         # One-click 8-scenario verification suite
+├── voice/
+│   ├── audio_utils.py          # Audio MIME detection, hashing & speech formatting
+│   ├── speech_to_text.py       # Hindi/Hinglish/English STT (Gemini audio + Whisper fallback)
+│   └── text_to_speech.py       # Neural Indian voice synthesis (edge-tts)
 ├── tests/
 │   ├── test_interactive_call.py # Sequential interactive call, wrap-up & rules 1-3
-│   └── test_scenarios.py        # Automated 8-scenario + RAG + DB test suite
+│   ├── test_scenarios.py        # Automated 8-scenario + RAG + DB test suite
+│   └── test_voice.py            # Audio utilities, edge-tts, STT fallback & Devanagari routing
 └── docs/
     ├── architecture.md         # System design, Mermaid diagram & DB queries
     ├── integration_design.md   # REST/Webhook platform integration design

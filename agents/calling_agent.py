@@ -28,6 +28,10 @@ DNC_PHRASES = (
     "call mat karo",
     "mat call karo",
     "dobara call mat",
+    "कॉल मत",
+    "फोन मत",
+    "दोबारा कॉल",
+    "कॉल मत करना",
 )
 
 NO_ANSWER_PHRASES = (

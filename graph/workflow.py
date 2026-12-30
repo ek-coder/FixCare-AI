@@ -278,7 +278,13 @@ def _detect_turn_signals(message: str) -> Dict[str, bool]:
     lower = message.lower().strip()
     is_dnc = any(p in lower for p in DNC_PHRASES)
     is_no_answer = any(p in lower for p in NO_ANSWER_PHRASES)
-    is_cancel = lower == "2" or bool(re.match(r"^2\b", lower)) or "cancel" in lower
+    is_cancel = (
+        lower == "2"
+        or bool(re.match(r"^2\b", lower))
+        or "cancel" in lower
+        or "कैंसल" in lower
+        or "रद्द" in lower
+    )
     is_urgent = any(k in lower for k in URGENT_KEYWORDS)
     is_keep = any(p in lower for p in KEEP_EXISTING_PHRASES)
     is_reschedule = (
@@ -286,16 +292,35 @@ def _detect_turn_signals(message: str) -> Dict[str, bool]:
         or bool(re.match(r"^3\b", lower))
         or "reschedule" in lower
         or "change time" in lower
+        or "रीशेड्यूल" in lower
+        or "बदल" in lower
         or any(p in lower for p in UNAVAILABLE_PHRASES)
         or any(p in lower for p in AMBIGUOUS_TIME_PHRASES)
     )
     is_confirm = (
         lower == "1"
         or bool(re.match(r"^1\b", lower))
-        or any(w in lower for w in ("confirm", "haan", "yes", "ok", "aa jana", "theek hai"))
+        or any(
+            w in lower
+            for w in (
+                "confirm",
+                "haan",
+                "yes",
+                "ok",
+                "aa jana",
+                "theek hai",
+                "कन्फर्म",
+                "कंफर्म",
+                "हाँ",
+                "हां",
+                "हाजी",
+                "आ जाना",
+                "ठीक है",
+            )
+        )
     )
     is_question = any(m in lower for m in QUESTION_MARKERS)
-    has_time = bool(re.search(r"\b\d{1,2}(?::\d{2})?\s*(am|pm|baje)\b", lower)) or bool(
+    has_time = bool(re.search(r"\b\d{1,2}(?::\d{2})?\s*(am|pm|baje|बजे)\b", lower)) or bool(
         re.search(r"\b(?:at|to|around|slot)\s+\d{1,2}\b", lower)
     )
     is_invalid_dtmf = lower.isdigit() and lower not in ("1", "2", "3")
@@ -358,6 +383,15 @@ WRAP_UP_CLOSING_PHRASES = (
     "hang up",
     "end call",
     "done",
+    "नहीं",
+    "बस",
+    "बस इतना ही",
+    "कुछ नहीं",
+    "और कुछ नहीं",
+    "धन्यवाद",
+    "शुक्रिया",
+    "ठीक है",
+    "बाय",
 )
 
 
@@ -374,7 +408,7 @@ def _is_hindi_or_hinglish(text: str) -> bool:
 def _is_wrap_up_closing(message: str, sig: Dict[str, bool]) -> bool:
     if sig["is_question"] or sig["is_reschedule"] or sig["is_cancel"] or sig["has_time"] or sig["is_urgent"]:
         return False
-    clean = re.sub(r"[.!?,]+", " ", message.lower()).strip()
+    clean = re.sub(r"[.!?,।]+", " ", message.lower()).strip()
     clean = re.sub(r"\s+", " ", clean)
     if clean in WRAP_UP_CLOSING_PHRASES:
         return True
@@ -388,6 +422,9 @@ def _is_wrap_up_closing(message: str, sig: Dict[str, bool]) -> bool:
             "bas itna hi",
             "kuch nahi",
             "aur kuch nahi",
+            "बस इतना ही",
+            "कुछ नहीं",
+            "और कुछ नहीं",
             "cut the call",
             "hang up",
             "end call",
@@ -764,7 +801,28 @@ def process_customer_message(state: Dict[str, Any], message: str) -> Dict[str, A
     if ext.get("problem") and ext.get("problem") != visit_info.get("reported_issue"):
         state["customer_details"]["problem"] = ext["problem"]
         state["problem_collected"] = True
-    elif any(w in clean_msg.lower() for w in ("not cooling", "cooling", "leak", "noise", "spin", "drain", "heat", "display", "thanda", "awaz", "paani")):
+    elif any(
+        w in clean_msg.lower()
+        for w in (
+            "not cooling",
+            "cooling",
+            "leak",
+            "noise",
+            "spin",
+            "drain",
+            "heat",
+            "display",
+            "thanda",
+            "awaz",
+            "paani",
+            "ठंडा",
+            "कूलिंग",
+            "पानी",
+            "आवाज़",
+            "आवाज",
+            "लीक",
+        )
+    ):
         state["customer_details"]["problem"] = ext.get("problem") or clean_msg
         state["problem_collected"] = True
 
