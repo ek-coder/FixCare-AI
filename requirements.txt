@@ -9,6 +9,7 @@ langsmith>=0.2.0
 
 # Voice (STT + TTS)
 edge-tts>=6.1.12
+SpeechRecognition>=3.10.0
 
 # RAG & Vector Store
 faiss-cpu>=1.8.0

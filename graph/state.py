@@ -38,4 +38,5 @@ class AgentState(TypedDict, total=False):
     error_message: Optional[str]
     langsmith_run_id: Optional[str]
     langsmith_url: Optional[str]
+    async_mongo: bool
     next_step: str

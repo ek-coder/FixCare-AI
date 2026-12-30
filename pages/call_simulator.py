@@ -59,10 +59,24 @@ def _send_interactive_turn(text: str, speech_lang: Optional[str] = None) -> None
         st.session_state["last_customer_speech_lang"] = speech_lang
     else:
         st.session_state["last_customer_speech_lang"] = detect_speech_language(text)
+
+    prev_graph = conv.get("last_graph_result")
+    prev_details = dict(conv.get("customer_details") or {})
+    prev_status = conv.get("call_status")
+
     process_customer_message(conv, text.strip())
     st.session_state["voice_should_autoplay"] = True
     st.session_state["voice_stt_error"] = None
-    invalidate_data_caches()
+
+    curr_details = conv.get("customer_details") or {}
+    db_mutated = (
+        conv.get("last_graph_result") is not prev_graph
+        or curr_details.get("landmark") != prev_details.get("landmark")
+        or curr_details.get("problem") != prev_details.get("problem")
+        or conv.get("call_status") != prev_status
+    )
+    if db_mutated:
+        invalidate_data_caches()
 
 
 def _get_latest_turn_messages(conv: Dict[str, Any]) -> tuple[Dict[str, str], Optional[Dict[str, str]]]:

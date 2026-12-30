@@ -1,7 +1,8 @@
-"""Speech-to-Text transcription supporting Hindi, Hinglish, and English via Gemini multimodal audio (with Whisper fallback)."""
+"""Speech-to-Text transcription supporting Hindi, Hinglish, and English via Gemini multimodal audio (with SpeechRecognition/Whisper fallback)."""
 
 from __future__ import annotations
 
+import io
 import os
 from typing import Any, Dict, Optional
 
@@ -18,7 +19,7 @@ def _get_genai_client(api_key: str):
 
         _GENAI_CLIENT_CACHE[api_key] = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=8000),
+            http_options=types.HttpOptions(timeout=15000),
         )
     return _GENAI_CLIENT_CACHE[api_key]
 
@@ -26,14 +27,15 @@ def _get_genai_client(api_key: str):
 def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any]:
     global _LAST_WORKING_STT_MODEL
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
-    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     if primary_model in ("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"):
-        primary_model = "gemini-3.1-flash-lite"
+        primary_model = "gemini-3.5-flash-lite"
     if not api_key:
         return {"ok": False, "text": "", "language": "English", "engine": "none", "error": "GOOGLE_API_KEY not configured"}
 
     candidate_models = []
-    for m in (_LAST_WORKING_STT_MODEL, primary_model, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+    # Put gemini-3.5-flash-lite first (fastest ~0.9s multimodal audio STT), then 3.1-flash-lite / 3.8-flash
+    for m in (_LAST_WORKING_STT_MODEL, "gemini-3.5-flash-lite", primary_model, "gemini-3.1-flash-lite", "gemini-3.8-flash"):
         if m and m not in candidate_models:
             candidate_models.append(m)
 
@@ -78,7 +80,7 @@ def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any
         except Exception as exc:
             last_err = str(exc)
             lower_err = last_err.lower()
-            if any(k in lower_err for k in ("503", "504", "unavailable", "deadline", "timeout", "429", "resource_exhausted", "404", "not found")):
+            if any(k in lower_err for k in ("503", "504", "unavailable", "deadline", "timeout", "429", "resource_exhausted", "404", "not found", "400", "invalid_argument")):
                 continue
             break
 
@@ -89,6 +91,29 @@ def _transcribe_with_gemini(audio_bytes: bytes, mime_type: str) -> Dict[str, Any
         "engine": f"{primary_model}-stt",
         "error": last_err or "Speech transcription failed",
     }
+
+
+def _transcribe_with_speech_recognition(audio_bytes: bytes, mime_type: str) -> Optional[Dict[str, Any]]:
+    if mime_type != "audio/wav":
+        return None
+    try:
+        import speech_recognition as sr  # type: ignore
+
+        recognizer = sr.Recognizer()
+        with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+            audio_data = recognizer.record(source)
+        text = recognizer.recognize_google(audio_data, language="en-IN").strip()
+        if text:
+            return {
+                "ok": True,
+                "text": text,
+                "language": "Hindi" if detect_speech_language(text) == "hi" else "English",
+                "engine": "google-web-speech",
+                "error": None,
+            }
+    except Exception:
+        pass
+    return None
 
 
 def _transcribe_with_whisper(audio_bytes: bytes, mime_type: str) -> Optional[Dict[str, Any]]:
@@ -117,7 +142,7 @@ def _transcribe_with_whisper(audio_bytes: bytes, mime_type: str) -> Optional[Dic
 
 
 def transcribe_audio(audio_bytes: bytes, filename: Optional[str] = None) -> Dict[str, Any]:
-    """Transcribe browser-captured customer speech using Gemini multimodal audio, or Whisper if installed."""
+    """Transcribe browser-captured customer speech using Gemini multimodal audio, or SpeechRecognition/Whisper fallback."""
     if not audio_bytes or len(audio_bytes) < 64:
         return {
             "ok": False,
@@ -132,10 +157,17 @@ def transcribe_audio(audio_bytes: bytes, filename: Optional[str] = None) -> Dict
         gem_res = _transcribe_with_gemini(audio_bytes, mime_type=mime_type)
         if gem_res["ok"]:
             return gem_res
+        sr_res = _transcribe_with_speech_recognition(audio_bytes, mime_type=mime_type)
+        if sr_res and sr_res["ok"]:
+            return sr_res
         whisper_res = _transcribe_with_whisper(audio_bytes, mime_type=mime_type)
         if whisper_res and whisper_res["ok"]:
             return whisper_res
         return gem_res
+
+    sr_res = _transcribe_with_speech_recognition(audio_bytes, mime_type=mime_type)
+    if sr_res and sr_res["ok"]:
+        return sr_res
 
     whisper_res = _transcribe_with_whisper(audio_bytes, mime_type=mime_type)
     if whisper_res and whisper_res["ok"]:
@@ -146,5 +178,5 @@ def transcribe_audio(audio_bytes: bytes, filename: Optional[str] = None) -> Dict
         "text": "",
         "language": "English",
         "engine": "unavailable",
-        "error": "Voice transcription requires GOOGLE_API_KEY or local Whisper. Text Mode continues to work.",
+        "error": "Voice transcription requires GOOGLE_API_KEY or SpeechRecognition/Whisper. Text Mode continues to work.",
     }

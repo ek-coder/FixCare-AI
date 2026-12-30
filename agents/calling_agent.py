@@ -49,7 +49,7 @@ NO_ANSWER_PHRASES = (
 def run_calling_agent(state: AgentState) -> Dict[str, Any]:
     """Process initial customer call response, enforce DNC, and route workflow."""
     customer_id = state["customer_id"]
-    visit_info = postgres.get_customer_visit(customer_id)
+    visit_info = state.get("visit_info") or postgres.get_customer_visit(customer_id)
     if not visit_info:
         return {
             "execution_status": "error",

@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_MONGO_EXECUTOR = ThreadPoolExecutor(max_workers=2)
 
 from dotenv import load_dotenv
 from langgraph.graph import END, START, StateGraph
@@ -72,26 +75,30 @@ def record_outcome_node(state: AgentState) -> Dict[str, Any]:
         except Exception:
             pass
 
+    mongo_kwargs = {
+        "customer_id": customer_id,
+        "visit_id": visit_id,
+        "transcript": state.get("transcript") or [],
+        "extracted_data": state.get("extracted_details") or {},
+        "decision": state.get("decision") or state.get("appointment_status") or "recorded",
+        "reason": state.get("reason") or "Interaction recorded",
+        "human_handoff": bool(state.get("human_handoff")),
+        "handoff_priority": state.get("handoff_priority")
+        or ("high" if (state.get("extracted_details") or {}).get("urgent") else "normal"),
+        "execution_status": state.get("execution_status") or "success",
+        "langsmith_run_id": run_id,
+        "langsmith_url": langsmith_url,
+        "rag_response": (state.get("rag_response") or {}).get("answer"),
+        "error_message": state.get("error_message"),
+        "customer_name": state.get("customer_name"),
+        "appliance": (state.get("extracted_details") or {}).get("appliance") or state.get("booked_appliance"),
+        "nlu_engine": state.get("nlu_engine") or "local-nlu-fallback",
+    }
     try:
-        mongodb.save_interaction_log(
-            customer_id=customer_id,
-            visit_id=visit_id,
-            transcript=state.get("transcript") or [],
-            extracted_data=state.get("extracted_details") or {},
-            decision=state.get("decision") or state.get("appointment_status") or "recorded",
-            reason=state.get("reason") or "Interaction recorded",
-            human_handoff=bool(state.get("human_handoff")),
-            handoff_priority=state.get("handoff_priority")
-            or ("high" if (state.get("extracted_details") or {}).get("urgent") else "normal"),
-            execution_status=state.get("execution_status") or "success",
-            langsmith_run_id=run_id,
-            langsmith_url=langsmith_url,
-            rag_response=(state.get("rag_response") or {}).get("answer"),
-            error_message=state.get("error_message"),
-            customer_name=state.get("customer_name"),
-            appliance=(state.get("extracted_details") or {}).get("appliance") or state.get("booked_appliance"),
-            nlu_engine=state.get("nlu_engine") or "local-nlu-fallback",
-        )
+        if state.get("async_mongo"):
+            _MONGO_EXECUTOR.submit(mongodb.save_interaction_log, **mongo_kwargs)
+        else:
+            mongodb.save_interaction_log(**mongo_kwargs)
     except Exception:
         pass
 
@@ -490,6 +497,7 @@ def _finalize_with_workflow(
         "execution_status": "success",
         "langsmith_run_id": run_id,
         "langsmith_url": langsmith_url,
+        "async_mongo": True,
     }
     graph_res = get_workflow().invoke(init_state)
     state["last_graph_result"] = graph_res
@@ -502,11 +510,25 @@ def _finalize_with_workflow(
     if graph_res.get("waiting_allocated"):
         state["waiting_allocated"] = graph_res.get("waiting_allocated")
 
-    fresh_visit = postgres.get_customer_visit(state["customer_id"])
+    ext = graph_res.get("extracted_details") or {}
+    fresh_visit = dict(state.get("visit_info") or {})
+    if graph_res.get("appointment_status"):
+        fresh_visit["status"] = graph_res["appointment_status"]
+    if graph_res.get("assigned_slot"):
+        fresh_visit["time_slot"] = graph_res["assigned_slot"]
+    if graph_res.get("assigned_technician_id"):
+        fresh_visit["assigned_technician_id"] = graph_res["assigned_technician_id"]
+    if graph_res.get("assigned_technician_name"):
+        fresh_visit["assigned_technician_name"] = graph_res["assigned_technician_name"]
+    if ext.get("appliance"):
+        fresh_visit["appliance"] = ext["appliance"]
+    if ext.get("problem"):
+        fresh_visit["reported_issue"] = ext["problem"]
+    if ext.get("landmark"):
+        fresh_visit["landmark"] = ext["landmark"]
     if fresh_visit:
         state["visit_info"] = fresh_visit
 
-    ext = graph_res.get("extracted_details") or {}
     if ext:
         state["customer_details"]["appliance"] = ext.get("appliance") or state["customer_details"]["appliance"]
         if ext.get("problem"):

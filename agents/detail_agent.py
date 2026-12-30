@@ -423,8 +423,8 @@ def _get_structured_llm(model_name: str, api_key: str):
             model=model_name,
             google_api_key=api_key,
             temperature=0,
-            timeout=12,
-            max_retries=1,
+            timeout=10,
+            max_retries=0,
         )
         _STRUCTURED_LLM_CACHE[cache_key] = llm.with_structured_output(ExtractedRepairDetails)
     return _STRUCTURED_LLM_CACHE[cache_key]
@@ -432,9 +432,41 @@ def _get_structured_llm(model_name: str, api_key: str):
 
 def _is_trivial_deterministic_input(text: str) -> bool:
     clean = text.strip().lower()
-    if clean in ("1", "2", "3", "7", "no answer", "do not call", "do not call again", "please don't call me again.", "keep my existing slot"):
+    if clean in (
+        "1",
+        "2",
+        "3",
+        "7",
+        "yes",
+        "yes.",
+        "yes please",
+        "yes, please confirm.",
+        "yes, please confirm",
+        "confirm",
+        "confirm.",
+        "haan",
+        "haan.",
+        "haan ji",
+        "haan ji.",
+        "haan, kal aa jaana.",
+        "ok",
+        "okay",
+        "no answer",
+        "do not call",
+        "do not call again",
+        "please don't call me again.",
+        "keep my existing slot",
+        "actually, reschedule to 04:00 pm.",
+        "please reschedule to 12:00 pm",
+        "inspection charge kitna hai?",
+        "what is the inspection charge?",
+        "what are your working hours?",
+        "what appliances do you repair?",
+    ):
         return True
-    if re.fullmatch(r"\d{1,2}(:\d{2})?\s*(am|pm)", clean):
+    if re.fullmatch(r"\d{1,2}(:\d{2})?\s*(am|pm)\.?", clean):
+        return True
+    if re.fullmatch(r"near\s+[a-z0-9\s]{2,28}\.?", clean):
         return True
     return False
 
@@ -452,29 +484,39 @@ def _llm_extract(
         model_name = "gemini-3.1-flash-lite"
     if not api_key or os.getenv("DISABLE_GEMINI_NLU", "").lower() == "true":
         return None, "local-nlu-fallback", None
-    try:
-        structured_llm = _get_structured_llm(model_name, api_key)
-        prompt = (
-            "You are FixCare's bilingual Hindi/English/Hinglish appliance repair detail extractor.\n"
-            f"Customer ID: {customer_id}\n"
-            f"Existing booked appliance: {booked_appliance}\n"
-            "Rules:\n"
-            "1. Extract appliance (Refrigerator, Washing Machine, Air Conditioner, Microwave, Television, Dishwasher), "
-            "problem (normalized into concise English, e.g. 'thanda nahi kar raha hai' -> 'Not cooling', 'jalne ki smell' -> 'Burning smell'), "
-            "landmark, preferred_time (normalize to '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM'), language, urgent.\n"
-            f"2. CRITICAL: NEVER overwrite the registered appliance ({booked_appliance}) when the customer only asks an FAQ or pricing question about another appliance (e.g., asking 'What is the AC inspection charge?' while booked for a Refrigerator MUST keep appliance='{booked_appliance}').\n"
-            "3. NEVER guess a specific hour if the customer is vague (e.g., 'after lunch, maybe', 'afternoon mein possible hai?' -> preferred_time='Unclear', time_ambiguous=true).\n"
-            "4. Mark urgent=true for burning smell, smoke, sparks, shock, or fire hazards.\n"
-            "5. Mark unavailable_for_slot=true if customer states they will not be home or available.\n"
-            "6. Mark keep_existing_slot=true ONLY if the customer explicitly cancels a reschedule and asks to keep their existing/same slot (e.g., 'keep my existing slot', 'same slot'), NOT for a plain 'Yes, please confirm.'\n"
-            "7. Mark is_question=true and copy the question into question_text if asking a FAQ or price question.\n\n"
-            f"Customer message: {text_input}"
-        )
-        result = structured_llm.invoke(prompt)
-        result.customer_id = customer_id
-        return result, model_name, None
-    except Exception as exc:
-        return None, "local-nlu-fallback", str(exc)
+
+    prompt = (
+        "You are FixCare's bilingual Hindi/English/Hinglish appliance repair detail extractor.\n"
+        f"Customer ID: {customer_id}\n"
+        f"Existing booked appliance: {booked_appliance}\n"
+        "Rules:\n"
+        "1. Extract appliance (Refrigerator, Washing Machine, Air Conditioner, Microwave, Television, Dishwasher), "
+        "problem (normalized into concise English, e.g. 'thanda nahi kar raha hai' -> 'Not cooling', 'jalne ki smell' -> 'Burning smell'), "
+        "landmark, preferred_time (normalize to '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM'), language, urgent.\n"
+        f"2. CRITICAL: NEVER overwrite the registered appliance ({booked_appliance}) when the customer only asks an FAQ or pricing question about another appliance (e.g., asking 'What is the AC inspection charge?' while booked for a Refrigerator MUST keep appliance='{booked_appliance}').\n"
+        "3. NEVER guess a specific hour if the customer is vague (e.g., 'after lunch, maybe', 'afternoon mein possible hai?' -> preferred_time='Unclear', time_ambiguous=true).\n"
+        "4. Mark urgent=true for burning smell, smoke, sparks, shock, or fire hazards.\n"
+        "5. Mark unavailable_for_slot=true if customer states they will not be home or available.\n"
+        "6. Mark keep_existing_slot=true ONLY if the customer explicitly cancels a reschedule and asks to keep their existing/same slot (e.g., 'keep my existing slot', 'same slot'), NOT for a plain 'Yes, please confirm.'\n"
+        "7. Mark is_question=true and copy the question into question_text if asking a FAQ or price question.\n\n"
+        f"Customer message: {text_input}"
+    )
+
+    candidates = [model_name]
+    if model_name != "gemini-3.5-flash-lite":
+        candidates.append("gemini-3.5-flash-lite")
+
+    last_exc: Optional[Exception] = None
+    for candidate_model in candidates:
+        try:
+            structured_llm = _get_structured_llm(candidate_model, api_key)
+            result = structured_llm.invoke(prompt)
+            result.customer_id = customer_id
+            return result, candidate_model, None
+        except Exception as exc:
+            last_exc = exc
+            continue
+    return None, "local-nlu-fallback", str(last_exc) if last_exc else "Unknown NLU error"
 
 
 @traceable(name="structured_output_validation_check")
