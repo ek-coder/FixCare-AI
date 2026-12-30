@@ -24,9 +24,9 @@ from agents.decision_agent import run_decision_agent
 from agents.detail_agent import (
     AMBIGUOUS_TIME_PHRASES,
     KEEP_EXISTING_PHRASES,
-    QUESTION_MARKERS,
     UNAVAILABLE_PHRASES,
     URGENT_KEYWORDS,
+    is_faq_question,
     run_detail_agent,
 )
 from database import mongodb, postgres
@@ -278,25 +278,35 @@ def _detect_turn_signals(message: str) -> Dict[str, bool]:
     lower = message.lower().strip()
     is_dnc = any(p in lower for p in DNC_PHRASES)
     is_no_answer = any(p in lower for p in NO_ANSWER_PHRASES)
-    is_cancel = (
-        lower == "2"
-        or bool(re.match(r"^2\b", lower))
-        or "cancel" in lower
-        or "कैंसल" in lower
-        or "रद्द" in lower
+    has_time = bool(re.search(r"\b\d{1,2}(?::\d{2})?\s*(am|pm|baje|बजे)\b", lower)) or bool(
+        re.search(r"\b(?:at|to|around|slot|make it)\s+\d{1,2}\b", lower)
     )
-    is_urgent = any(k in lower for k in URGENT_KEYWORDS)
-    is_keep = any(p in lower for p in KEEP_EXISTING_PHRASES)
     is_reschedule = (
         lower == "3"
         or bool(re.match(r"^3\b", lower))
         or "reschedule" in lower
         or "change time" in lower
+        or "move to" in lower
+        or "shift to" in lower
+        or "make it" in lower
         or "रीशेड्यूल" in lower
         or "बदल" in lower
         or any(p in lower for p in UNAVAILABLE_PHRASES)
         or any(p in lower for p in AMBIGUOUS_TIME_PHRASES)
     )
+    is_cancel = (
+        lower == "2"
+        or bool(re.match(r"^2\b", lower))
+        or (
+            ("cancel" in lower or "कैंसल" in lower or "रद्द" in lower)
+            and not has_time
+            and "reschedule" not in lower
+            and "move" not in lower
+            and "shift" not in lower
+        )
+    )
+    is_urgent = any(k in lower for k in URGENT_KEYWORDS)
+    is_keep = any(p in lower for p in KEEP_EXISTING_PHRASES)
     is_confirm = (
         lower == "1"
         or bool(re.match(r"^1\b", lower))
@@ -319,10 +329,7 @@ def _detect_turn_signals(message: str) -> Dict[str, bool]:
             )
         )
     )
-    is_question = any(m in lower for m in QUESTION_MARKERS)
-    has_time = bool(re.search(r"\b\d{1,2}(?::\d{2})?\s*(am|pm|baje|बजे)\b", lower)) or bool(
-        re.search(r"\b(?:at|to|around|slot)\s+\d{1,2}\b", lower)
-    )
+    is_question = is_faq_question(message)
     is_invalid_dtmf = lower.isdigit() and lower not in ("1", "2", "3")
     is_skip_landmark = any(
         p in lower
@@ -488,6 +495,17 @@ def _finalize_with_workflow(
     state["last_graph_result"] = graph_res
     state["human_handoff"] = bool(graph_res.get("human_handoff"))
     state["reason"] = graph_res.get("reason")
+    if graph_res.get("assigned_technician_name"):
+        state["assigned_technician_name"] = graph_res.get("assigned_technician_name")
+    if graph_res.get("assigned_slot"):
+        state["assigned_slot"] = graph_res.get("assigned_slot")
+    if graph_res.get("waiting_allocated"):
+        state["waiting_allocated"] = graph_res.get("waiting_allocated")
+
+    fresh_visit = postgres.get_customer_visit(state["customer_id"])
+    if fresh_visit:
+        state["visit_info"] = fresh_visit
+
     ext = graph_res.get("extracted_details") or {}
     if ext:
         state["customer_details"]["appliance"] = ext.get("appliance") or state["customer_details"]["appliance"]
@@ -507,10 +525,16 @@ def _finalize_with_workflow(
 
     if decision == "slot_full_alternatives_offered":
         alts = ", ".join(graph_res.get("available_alternatives") or [])
-        reply = (
-            f"Oops, that slot is already full across all our technicians! "
-            f"Good news though—we have openings tomorrow at: {alts}. Which time works best for you?"
-        )
+        if graph_res.get("invalid_slot"):
+            reply = (
+                f"Our technicians operate between 10:00 AM–12:00 PM and 02:00 PM–04:00 PM tomorrow "
+                f"(with a 1:00–2:00 PM lunch break). Available slots tomorrow are: {alts}. Which time works best for you?"
+            )
+        else:
+            reply = (
+                f"Oops, that slot is already full across all our technicians! "
+                f"Good news though—we have openings tomorrow at: {alts}. Which time works best for you?"
+            )
         state["call_status"] = "awaiting_slot"
         state["final_decision"] = None
         state["persistence_status"] = "Awaiting slot selection"

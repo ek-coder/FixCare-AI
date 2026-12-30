@@ -76,8 +76,7 @@ def _ensure_initialized() -> None:
     if not st.session_state.get("db_initialized"):
         if postgres.check_connection():
             try:
-                visits = postgres.get_all_customers_with_visits()
-                if not visits:
+                if not postgres.has_seeded_visits():
                     reset_and_seed()
             except Exception:
                 reset_and_seed()

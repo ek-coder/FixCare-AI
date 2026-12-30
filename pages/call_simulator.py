@@ -18,8 +18,8 @@ from graph.workflow import (
     run_customer_interaction,
     start_interactive_call,
 )
-from ui_cache import cached_customers_with_visits, invalidate_data_caches
-from ui_styles import render_kpi_card, render_page_header, status_badge
+from ui_cache import cached_customers_with_visits, cached_overview_bundle, invalidate_data_caches
+from ui_styles import render_kpi_card, render_page_header, render_technician_calendar, status_badge
 from voice import compute_audio_hash, detect_speech_language, synthesize_speech, transcribe_audio
 
 STATUS_LABELS = {
@@ -108,12 +108,18 @@ def _ensure_tts_for_latest_ai(conv: Dict[str, Any], latest_ai: Dict[str, Any]) -
 
 def _render_interactive_mode() -> None:
     customers = cached_customers_with_visits()
-    cust_map = {f"{c['customer_id']} · {c['name']} ({c['appliance']} · {c['time_slot']})": c for c in customers}
+    cust_by_id = {c["customer_id"]: c for c in customers}
+    cust_ids = list(cust_by_id.keys())
 
     top_l, top_c1, top_c2, top_c3, top_c4 = st.columns([2.4, 0.95, 0.85, 0.8, 0.7])
     with top_l:
-        selected_label = st.selectbox("Select Customer", list(cust_map.keys()), key="cc_cust_select")
-    cust = cust_map[selected_label]
+        selected_cid = st.selectbox(
+            "Select Customer",
+            cust_ids,
+            format_func=lambda cid: f"{cid} · {cust_by_id[cid]['name']} ({cust_by_id[cid]['appliance']})",
+            key="cc_cust_id_select",
+        )
+    cust = cust_by_id[selected_cid]
 
     conv = st.session_state.get("interactive_conv")
     is_same_cust = bool(conv and conv.get("customer_id") == cust["customer_id"])
@@ -364,6 +370,13 @@ def _render_interactive_mode() -> None:
     with right:
         st.markdown('<div class="ops-panel-title">Live Conversation State</div>', unsafe_allow_html=True)
         details = conv.get("customer_details", {})
+        tech_assigned = conv.get("assigned_technician_name") or "Pending allocation"
+        wait_promo = conv.get("waiting_allocated")
+        wait_line = (
+            f"<strong>Waitlist Promoted:</strong> {html.escape(wait_promo['wait_id'])} ({html.escape(wait_promo['customer_name'])}) @ {wait_promo['assigned_slot']}<br>"
+            if wait_promo
+            else ""
+        )
         st.markdown(
             f"""
             <div class="ops-panel">
@@ -376,8 +389,9 @@ def _render_interactive_mode() -> None:
                     <strong>Appliance:</strong> {details.get('appliance') or '—'}<br>
                     <strong>Problem:</strong> {details.get('problem') or '—'}<br>
                     <strong>Landmark:</strong> {details.get('landmark') or '—'}<br>
-                    <strong>Preferred Time:</strong> {details.get('preferred_time') or '—'}<br>
-                    <strong>Human Handoff:</strong> <code>{conv.get('human_handoff')}</code><br>
+                    <strong>Assigned Slot:</strong> {conv.get('assigned_slot') or details.get('preferred_time') or cust['time_slot']}<br>
+                    <strong>Technician:</strong> {html.escape(tech_assigned)}<br>
+                    {wait_line}<strong>Human Handoff:</strong> <code>{conv.get('human_handoff')}</code><br>
                     <strong>Persistence:</strong> {conv.get('persistence_status')}
                 </div>
             </div>
@@ -443,6 +457,18 @@ def _render_interactive_mode() -> None:
             if q_cols[idx % 2].button(txt, key=f"qs_{call_status}_{idx}", use_container_width=True):
                 _send_interactive_turn(txt)
                 st.rerun()
+
+    st.markdown("---")
+    live_bundle = cached_overview_bundle()
+    m = live_bundle["metrics"]
+    st.markdown(
+        f'<div class="ops-panel-title">Live Tomorrow Technician Schedule · Synced with PostgreSQL '
+        f'<span style="font-weight:500;color:#475569;font-size:0.84rem;">'
+        f'(Confirmed: {m["confirmed"]} · Rescheduled: {m["rescheduled"]} · Waitlist Promoted: {m["waiting_assigned"]} · Utilization: {m["utilization_pct"]}%)</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+    render_technician_calendar(live_bundle["schedule"], live_bundle["technicians"], postgres.STANDARD_SLOTS)
 
 
 def _scenario_specs() -> List[Dict]:

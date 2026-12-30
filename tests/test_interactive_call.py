@@ -149,3 +149,30 @@ def test_interactive_burning_smell_and_dnc():
     visit = postgres.get_customer_visit("C008")
     assert visit is not None
     assert visit["do_not_call"] is True
+
+
+def test_reschedule_accuracy_slot_validation_and_question_phrasing():
+    # 1. Question-form reschedule ('Can I reschedule to 03:00 PM?') must NOT trigger RAG human handoff
+    s_q = start_interactive_call("C006")
+    r_q = process_customer_message(s_q, "Can I reschedule to 03:00 PM?")
+    assert s_q["human_handoff"] is False
+    assert s_q["final_decision"] == "rescheduled"
+    assert s_q["assigned_slot"] == "03:00 PM"
+    assert s_q["assigned_technician_name"] == "Suresh Kumar"  # Preserves T002 continuity
+    assert "03:00 PM" in r_q["response"]
+
+    # 2. Out-of-hours slot ('05:00 PM') must NOT be hallucinated or committed; preserves booked status
+    s_bad = start_interactive_call("C001")
+    r_bad = process_customer_message(s_bad, "Move to 05:00 PM")
+    assert s_bad["call_status"] == "awaiting_slot"
+    assert "10:00 AM" in r_bad["response"] or "02:00 PM" in r_bad["response"]
+    v_c001 = postgres.get_customer_visit("C001")
+    assert v_c001 is not None and v_c001["status"] == "booked" and v_c001["time_slot"] == "10:00 AM"
+
+    # 3. 'Make it 04:00 PM instead of 10:00 AM' extracts 04:00 PM cleanly
+    process_customer_message(s_bad, "Make it 04:00 PM instead of 10:00 AM")
+    assert s_bad["final_decision"] == "rescheduled"
+    assert s_bad["assigned_slot"] == "04:00 PM"
+    v_c001_after = postgres.get_customer_visit("C001")
+    assert v_c001_after is not None and v_c001_after["time_slot"] == "04:00 PM" and v_c001_after["status"] == "rescheduled"
+

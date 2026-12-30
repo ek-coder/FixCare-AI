@@ -14,7 +14,7 @@ from graph.state import AgentState
 def run_decision_agent(state: AgentState) -> Dict[str, Any]:
     """Make deterministic scheduling decisions, prevent double booking, and allocate waiting list."""
     customer_id = state["customer_id"]
-    visit_info = state.get("visit_info") or postgres.get_customer_visit(customer_id)
+    visit_info = postgres.get_customer_visit(customer_id) or state.get("visit_info")
     if not visit_info:
         return {
             "decision": "error",
@@ -151,20 +151,19 @@ def run_decision_agent(state: AgentState) -> Dict[str, Any]:
     preferred_time = extracted.get("preferred_time")
     unavailable = bool(extracted.get("unavailable_for_slot"))
     if unavailable and (not preferred_time or preferred_time == booked_slot):
-        alternatives = postgres.get_available_slots()
-        postgres.release_customer_slots(customer_id)
+        alternatives = [s for s in postgres.get_available_slots() if s != booked_slot]
         postgres.update_visit_status(
             visit_id,
-            status="rescheduled",
+            status=visit_info.get("status", "booked"),
             appliance=appliance,
             reported_issue=problem,
-            notes="Customer unavailable for original slot; alternatives offered",
+            notes=f"Customer unavailable at {booked_slot}; awaiting alternative slot selection",
         )
         alt_text = ", ".join(alternatives) if alternatives else "No slots remaining tomorrow"
-        reason = f"Customer unavailable at {booked_slot}; released slot and offered alternatives ({alt_text})"
+        reason = f"Customer unavailable at {booked_slot}; offered open alternatives ({alt_text})"
         transcript.append(f"AI Decision Agent: {reason}")
         return {
-            "appointment_status": "rescheduled",
+            "appointment_status": visit_info.get("status", "booked"),
             "decision": "reschedule_alternatives_offered",
             "reason": reason,
             "human_handoff": False,
@@ -236,24 +235,29 @@ def run_decision_agent(state: AgentState) -> Dict[str, Any]:
 
     if not commit_res["assigned"]:
         alternatives: List[str] = [s for s in postgres.get_available_slots() if s != target_slot]
-        if current_status == "confirming" and unavailable:
-            postgres.release_customer_slots(customer_id)
+        prev_status = visit_info.get("status", "booked")
+        is_invalid_slot = bool(commit_res.get("invalid_slot"))
         postgres.update_visit_status(
             visit_id,
-            status="rescheduled",
+            status=prev_status,
             appliance=appliance,
             reported_issue=problem,
-            notes=f"Requested slot {target_slot} full; offered {', '.join(alternatives)}",
+            notes=f"Requested slot {target_slot} unavailable; offered {', '.join(alternatives)}",
         )
         alt_str = ", ".join(alternatives) if alternatives else "None available tomorrow"
-        reason = f"Requested slot {target_slot} is full; offered available alternatives: {alt_str}"
+        reason = (
+            f"{target_slot} is outside our service slot hours; offered valid slots: {alt_str}"
+            if is_invalid_slot
+            else f"Requested slot {target_slot} is full; offered available alternatives: {alt_str}"
+        )
         transcript.append(f"AI Decision Agent: {reason}")
         return {
-            "appointment_status": "rescheduled",
+            "appointment_status": prev_status,
             "decision": "slot_full_alternatives_offered",
             "reason": reason,
             "human_handoff": False,
             "available_alternatives": alternatives,
+            "invalid_slot": is_invalid_slot,
             "transcript": transcript,
             "next_step": "record_outcome",
         }

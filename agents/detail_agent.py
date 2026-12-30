@@ -180,6 +180,65 @@ QUESTION_MARKERS = (
     "कब",
 )
 
+FAQ_TOPIC_MARKERS = (
+    "what ",
+    "which ",
+    "how much",
+    "what is",
+    "hours",
+    "working hours",
+    "appliances",
+    "inspection",
+    "charge",
+    "fee",
+    "cost",
+    "price",
+    "warranty",
+    "guarantee",
+    "policy",
+    "service area",
+    "kitna",
+    "kharcha",
+    "कितना",
+    "चार्ज",
+    "फीस",
+    "वारंटी",
+    "गारंटी",
+    "खर्च",
+)
+
+
+def is_faq_question(text: str) -> bool:
+    """Return True only when text asks an FAQ/policy/pricing question rather than a scheduling question."""
+    lower = text.lower().strip()
+    if any(m in lower for m in FAQ_TOPIC_MARKERS):
+        return True
+    # Bare '?' is only treated as FAQ if not asking about scheduling/time slots
+    if "?" in lower:
+        scheduling_words = (
+            "reschedule",
+            "move",
+            "shift",
+            "change time",
+            "slot",
+            "available",
+            "possible",
+            "afternoon",
+            "morning",
+            "evening",
+            "am",
+            "pm",
+            "baje",
+            "बजे",
+            "रीशेड्यूल",
+            "दोपहर",
+            "शाम",
+            "सुबह",
+        )
+        if not any(w in lower for w in scheduling_words) and not re.search(r"\b\d{1,2}\s*(am|pm|baje|बजे)\b", lower):
+            return True
+    return False
+
 
 def _detect_language(text: str) -> Literal["Hindi", "English", "Hinglish"]:
     if any("\u0900" <= ch <= "\u097f" for ch in text):
@@ -214,8 +273,22 @@ def _normalize_hour_to_slot(hour: int, meridiem: Optional[str], context: str) ->
 
 
 def _extract_time(text: str) -> tuple[Optional[str], bool]:
-    """Extract explicit time slot or flag ambiguity without ever guessing."""
+    """Extract explicit target time slot or flag ambiguity without ever guessing."""
     lower = text.lower()
+
+    # Prefer explicit destination phrases (e.g. 'make it 3 PM instead of 10 AM', 'move to 4 PM')
+    target_matches = re.findall(
+        r"\b(?:to|for|at|around|make it|shift to|move to|prefer|instead make it)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|बजे)\b",
+        lower,
+    )
+    if target_matches:
+        hour_str, _, marker = target_matches[-1]
+        hour = int(hour_str)
+        mer = marker if marker in ("am", "pm") else None
+        if 1 <= hour <= 12:
+            return _normalize_hour_to_slot(hour, mer, lower), False
+        if 13 <= hour <= 20:
+            return f"{hour - 12:02d}:00 PM", False
 
     matches = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje|बजे)\b", lower)
     if matches:
@@ -224,10 +297,10 @@ def _extract_time(text: str) -> tuple[Optional[str], bool]:
         mer = marker if marker in ("am", "pm") else None
         if 1 <= hour <= 12:
             return _normalize_hour_to_slot(hour, mer, lower), False
-        if 13 <= hour <= 19:
+        if 13 <= hour <= 20:
             return f"{hour - 12:02d}:00 PM", False
 
-    matches_at = re.findall(r"\b(?:at|to|around|slot)\s+(\d{1,2})\b", lower)
+    matches_at = re.findall(r"\b(?:at|to|around|slot|make it)\s+(\d{1,2})\b", lower)
     if matches_at and "maybe" not in lower:
         hour = int(matches_at[-1])
         if 1 <= hour <= 12:
@@ -311,7 +384,7 @@ def _rule_based_extract(
 ) -> ExtractedRepairDetails:
     lower = text_input.lower()
     lang = _detect_language(text_input)
-    is_question = any(m in lower for m in QUESTION_MARKERS)
+    is_question = is_faq_question(text_input)
     repair_clause = _strip_question_clauses(text_input) if is_question else text_input
     # Rule 1: Never overwrite registered appliance based on an FAQ/pricing question
     appliance = _extract_appliance(repair_clause, booked_appliance) if repair_clause else booked_appliance
@@ -483,12 +556,20 @@ def run_detail_agent(state: AgentState) -> Dict[str, Any]:
             )
             if rule_check.urgent:
                 extracted.urgent = True
-            if rule_check.time_ambiguous and not rule_check.preferred_time:
+            if rule_check.time_ambiguous and (not rule_check.preferred_time or rule_check.preferred_time == "Unclear"):
                 extracted.time_ambiguous = True
                 extracted.preferred_time = "Unclear"
+            elif rule_check.preferred_time and rule_check.preferred_time != "Unclear":
+                extracted.preferred_time = rule_check.preferred_time
+                extracted.time_ambiguous = False
             if rule_check.unavailable_for_slot:
                 extracted.unavailable_for_slot = True
             extracted.keep_existing_slot = rule_check.keep_existing_slot
+            # Prevent scheduling/time questions (e.g. 'Can I reschedule to 3 PM?') from falling into FAQ RAG
+            if not rule_check.is_question and (
+                rule_check.preferred_time or rule_check.time_ambiguous or rule_check.unavailable_for_slot
+            ):
+                extracted.is_question = False
             # Rule 1 post-guard: if LLM changed appliance solely from an FAQ question, restore booked_appliance
             if booked_appliance and (extracted.is_question or rule_check.is_question):
                 extracted.appliance = rule_check.appliance or booked_appliance

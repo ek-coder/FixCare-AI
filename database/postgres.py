@@ -182,6 +182,12 @@ def get_final_schedule(visit_date: Optional[date] = None) -> List[Dict[str, Any]
         return [dict(r) for r in conn.execute(query, {"visit_date": target_date}).mappings().all()]
 
 
+def has_seeded_visits() -> bool:
+    """Fast existence check used on dashboard startup."""
+    with get_engine().connect() as conn:
+        return bool(conn.execute(text("SELECT EXISTS (SELECT 1 FROM visits)")).scalar())
+
+
 def get_call_responses(customer_id: Optional[str] = None) -> List[Dict[str, Any]]:
     if customer_id:
         query = text("""
@@ -419,8 +425,22 @@ def commit_schedule_assignment(
     visit_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Atomically verify technician availability, commit final_schedule, and update visits in one DB transaction."""
+    if target_slot not in STANDARD_SLOTS:
+        return {"assigned": False, "technician": None, "freed_slots": [], "invalid_slot": True}
+
     target_date = visit_date or get_tomorrow_date()
     with get_engine().begin() as conn:
+        existing_row = conn.execute(
+            text("""
+                SELECT technician_id, time_slot
+                FROM final_schedule
+                WHERE customer_id = :cid AND visit_date = :vdate
+                LIMIT 1
+            """),
+            {"cid": customer_id, "vdate": target_date},
+        ).mappings().first()
+        existing_tid = existing_row["technician_id"] if existing_row else None
+
         techs = [
             dict(r)
             for r in conn.execute(
@@ -441,15 +461,17 @@ def commit_schedule_assignment(
             ).mappings().all()
         ]
         if not techs:
-            return {"assigned": False, "technician": None, "freed_slots": []}
+            return {"assigned": False, "technician": None, "freed_slots": [], "invalid_slot": False}
 
+        app_lower = (appliance or "").lower()
+        techs.sort(
+            key=lambda t: (
+                0 if (app_lower and app_lower in t["specialty"].lower()) else 1,
+                0 if (existing_tid and t["technician_id"] == existing_tid) else 1,
+                t["technician_id"],
+            )
+        )
         chosen_tech = techs[0]
-        if appliance:
-            app_lower = appliance.lower()
-            for t in techs:
-                if app_lower in t["specialty"].lower():
-                    chosen_tech = t
-                    break
 
         freed_slots: List[Dict[str, Any]] = []
         if target_slot != booked_slot:
@@ -514,7 +536,7 @@ def commit_schedule_assignment(
                     },
                 )
         except IntegrityError:
-            return {"assigned": False, "technician": None, "freed_slots": []}
+            return {"assigned": False, "technician": None, "freed_slots": [], "invalid_slot": False}
 
         conn.execute(
             text("""
@@ -541,6 +563,7 @@ def commit_schedule_assignment(
             "technician": chosen_tech,
             "reason": full_reason,
             "freed_slots": freed_slots,
+            "invalid_slot": False,
         }
 
 
@@ -549,9 +572,9 @@ def allocate_waiting_customer_to_slot(
     time_slot: str,
     visit_date: Optional[date] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Find highest-priority waiting customer (matching specialty/slot if possible) and assign them."""
+    """Find highest-priority waiting customer and assign them atomically in a single transaction."""
     target_date = visit_date or get_tomorrow_date()
-    with get_engine().connect() as conn:
+    with get_engine().begin() as conn:
         tech = conn.execute(
             text("SELECT technician_id, name, specialty FROM technicians WHERE technician_id = :tid"),
             {"tid": technician_id},
@@ -562,41 +585,48 @@ def allocate_waiting_customer_to_slot(
                 text("SELECT * FROM waiting_list WHERE status = 'waiting' ORDER BY priority ASC, wait_id ASC")
             ).mappings().all()
         ]
-    if not waiting or not tech:
-        return None
+        if not waiting or not tech:
+            return None
 
-    chosen = None
-    for w in waiting:
-        if w["preferred_slot"] == time_slot and w["appliance"].lower() in tech["specialty"].lower():
-            chosen = w
-            break
-    if not chosen:
+        chosen = None
         for w in waiting:
-            if w["preferred_slot"] == time_slot:
+            if w["preferred_slot"] == time_slot and w["appliance"].lower() in tech["specialty"].lower():
                 chosen = w
                 break
-    if not chosen:
-        for w in waiting:
-            if w["appliance"].lower() in tech["specialty"].lower():
-                chosen = w
-                break
-    if not chosen:
-        chosen = waiting[0]
+        if not chosen:
+            for w in waiting:
+                if w["preferred_slot"] == time_slot:
+                    chosen = w
+                    break
+        if not chosen:
+            for w in waiting:
+                if w["appliance"].lower() in tech["specialty"].lower():
+                    chosen = w
+                    break
+        if not chosen:
+            chosen = waiting[0]
 
-    reason = f"Vacant {time_slot} slot allocated from waiting list"
-    ok = assign_schedule_slot(
-        technician_id=technician_id,
-        time_slot=time_slot,
-        appliance=chosen["appliance"],
-        booking_status="assigned",
-        decision_reason=reason,
-        wait_id=chosen["wait_id"],
-        visit_date=target_date,
-    )
-    if not ok:
-        return None
+        reason = f"Vacant {time_slot} slot allocated from waiting list"
+        try:
+            conn.execute(
+                text("""
+                    INSERT INTO final_schedule
+                        (technician_id, visit_date, time_slot, wait_id, appliance, booking_status, decision_reason)
+                    VALUES
+                        (:tid, :vdate, :slot, :wid, :app, 'assigned', :reason)
+                """),
+                {
+                    "tid": technician_id,
+                    "vdate": target_date,
+                    "slot": time_slot,
+                    "wid": chosen["wait_id"],
+                    "app": chosen["appliance"],
+                    "reason": reason,
+                },
+            )
+        except IntegrityError:
+            return None
 
-    with get_engine().begin() as conn:
         conn.execute(
             text("""
                 UPDATE waiting_list
